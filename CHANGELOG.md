@@ -8,6 +8,22 @@ All notable changes to this project are documented here. The format is based on
 
 ### Added
 
+- API-Football foundation for Arsenal Premier League fixtures and standings, with explicit
+  provider/season/key validation, bounded requests, caching, safe provider failures and synthetic
+  HTTP contract tests. Mock remains the default; live activation requires credentials and coverage
+  verification. Provider-specific catalog/metadata prevents synthetic cup results leaking into real
+  data, and team identity/crest aliases work with the new provider.
+- Arsenal-inspired default dark theme, original cannon/trophy artwork, team monograms, and
+  compact responsive season summaries. Explicit fixed-reference sample data, named tables,
+  knockout progress, match previews, local-time labels, and recoverable error/empty states
+  replace ambiguous demo behavior. Static Web Apps routing supports direct links and refreshes.
+- **Stage 3 accounts foundation (in progress):** configurable OIDC sign-in, scoped JWT validation,
+  account preferences, issuer-scoped Cosmos profiles, dev Cosmos/Key Vault infrastructure, and
+  App Configuration-backed application settings with an on-screen sample value. Exact discovery
+  issuer validation and scripts for saving public OIDC identifiers and checking metadata are included.
+  Real social identity flows remain disabled until a compatible identity tenant and provider
+  registrations are configured. Google/Apple federation is documented for Entra External ID; X is
+  not a documented built-in provider and needs a separate supported integration.
 - **Stage 2 deployment foundation:** Bicep for Static Web Apps, Container Apps, App Configuration,
   Application Insights, and Log Analytics; OIDC-based dev/prod deployment workflows; preview e2e
   and smoke workflows; and a container image definition for the API.
@@ -36,6 +52,13 @@ All notable changes to this project are documented here. The format is based on
 
 ### Changed
 
+- Account requests now have bounded waits and recoverable timeout/malformed-response errors;
+  regression tests verify failed saves never claim success and retries work.
+- Moved non-secret runtime settings (football-data provider/base URL, API URL, identity options,
+  Cosmos endpoint, and visible environment metadata) into Azure App Configuration, preserving local
+  JSON defaults and existing cloud values. Secret credentials are not seeded.
+- Replaced request-relative mock kickoff times with a fixed, labeled demo clock so fixtures do not
+  drift between visits. Sample tables/results are synthetic, not current competition facts.
 - Normalized markdown across the docs to satisfy the Stage 0 lint gate (**0 issues**); refreshed the
   README repository‑layout tree and Stage 0 checklist in `DELIVERY_PLAN.md`.
 - Planned: Stage 1 local simple site (Trophy/standings home) — see

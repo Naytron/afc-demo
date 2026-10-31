@@ -1,11 +1,23 @@
 @inherits LayoutComponentBase
+@inject PublicAppConfiguration Configuration
+@inject IJSRuntime JS
+
+<a class="skip-link" href="#main-content" @onclick="SkipToContent" @onclick:preventDefault>Skip to content</a>
 
 <div class="app-shell">
     <header>
-        <a href="/" class="brand" aria-label="AFC Trophy home">AFC Trophy</a>
-        <span class="stage">Local demo</span>
+        <a href="/" class="brand" aria-label="AFC Trophy home">
+            <svg viewBox="0 0 90 44" class="brand-cannon" aria-hidden="true" focusable="false"><path d="M12 17h57l9-5 5 7-6 7-10-4H12Z" /><circle cx="31" cy="31" r="10" /><circle cx="31" cy="31" r="3" /><path d="m18 22-9 14h10 M43 22l9 15h13" /></svg>
+            <span>AFC<span class="brand-light">TROPHY</span><small>THE ARSENAL SEASON</small></span>
+        </a>
+        <span class="stage">@Configuration.Environment <span class="environment-dot" aria-hidden="true"></span></span>
     </header>
-    <main>
+    <main id="main-content" tabindex="-1">
         @Body
     </main>
+    <footer><span>North London. Forward together.</span><span>Independent fan demo · Not affiliated with Arsenal FC.</span><span>Club crests belong to their respective owners. Other artwork is original.</span></footer>
 </div>
+
+@code {
+    private async Task SkipToContent() => await JS.InvokeVoidAsync("afcNavigation.skip");
+}

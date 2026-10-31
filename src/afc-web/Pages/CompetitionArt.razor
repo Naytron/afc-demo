@@ -1,0 +1,26 @@
+<svg class="competition-art" viewBox="0 0 64 64" aria-hidden="true" focusable="false">
+    @if (Id == "PL")
+    {
+        <path d="M19 11h26v10c0 12-6 19-13 19s-13-7-13-19Z M19 15H9v8c0 9 6 13 14 13 M45 15h10v8c0 9-6 13-14 13 M32 40v12 M22 55h20" />
+        <path d="m23 7 3-4 6 4 6-4 3 4" />
+    }
+    else if (Id == "CL")
+    {
+        <path d="M20 9h24v13c0 10-5 18-12 18s-12-8-12-18Z M20 12C3 1 4 36 23 32 M44 12C61 1 60 36 41 32 M32 40v12 M23 55h18" />
+        <path d="m32 16 2 5 5 1-4 4 1 5-4-3-4 3 1-5-4-4 5-1Z" />
+    }
+    else if (Id == "FAC")
+    {
+        <path d="M20 12h24l-3 19-9 10-9-10Z M20 16H10l4 14 11 5 M44 16h10l-4 14-11 5 M32 41v10 M21 55h22 M24 7h16" />
+        <path d="M13 18 7 45 M51 18l6 27" />
+    }
+    else
+    {
+        <path d="M23 7h18l4 22-13 12-13-12Z M23 12H10v11l10 10 M41 12h13v11L44 33 M32 41v10 M21 55h22" />
+        <path d="M27 17h10 M27 23h10" />
+    }
+</svg>
+
+@code {
+    [Parameter] public string Id { get; set; } = "";
+}

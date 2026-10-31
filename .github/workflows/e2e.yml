@@ -42,7 +42,7 @@ jobs:
           api_url="$(az containerapp show --name afc-api-dev --resource-group rg-afc-dev \
             --query 'properties.configuration.ingress.fqdn' --output tsv)"
           echo "url=https://$api_url" >> "$GITHUB_OUTPUT"
-          printf '{\n  "ApiBaseUrl": "https://%s/"\n}\n' "$api_url" > src/afc-web/wwwroot/appsettings.Production.json
+          bash scripts/write-web-configuration.sh dev
           dotnet publish src/afc-web/Afc.Web.csproj --configuration Release --output ./artifacts/web
       - name: Read preview deployment token
         run: |

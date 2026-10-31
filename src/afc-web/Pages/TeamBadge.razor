@@ -1,0 +1,50 @@
+@if (Crests.TryGetValue(Name, out var file))
+{
+    <span class="team-badge team-crest" aria-hidden="true">
+        <img src="/images/@file" alt="" width="38" height="42" decoding="async" />
+    </span>
+}
+else
+{
+    <span class="team-badge @(Name == "Arsenal" ? "arsenal-badge" : "")" aria-hidden="true">@Monogram</span>
+}
+
+@code {
+    [Parameter] public string Name { get; set; } = "";
+    private static readonly IReadOnlyDictionary<string, string> Crests = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+        ["Arsenal"] = "arsenal.png",
+        ["Arsenal FC"] = "arsenal.png",
+        ["Aston Villa"] = "aston-villa.png",
+        ["Bournemouth"] = "bournemouth.png",
+        ["Brentford"] = "brentford.png",
+        ["Brighton & Hove Albion"] = "brighton.png",
+        ["Brighton"] = "brighton.png",
+        ["Chelsea"] = "chelsea.png",
+        ["Coventry City"] = "coventry-city.png",
+        ["Crystal Palace"] = "crystal-palace.png",
+        ["Everton"] = "everton.png",
+        ["Fulham"] = "fulham.png",
+        ["Hull City"] = "hull-city.png",
+        ["Ipswich Town"] = "ipswich.png",
+        ["Leeds United"] = "leeds-united.png",
+        ["Leeds"] = "leeds-united.png",
+        ["Liverpool"] = "liverpool.png",
+        ["Manchester City"] = "manchester-city.png",
+        ["Manchester United"] = "manchester-united.png",
+        ["Newcastle United"] = "newcastle.png",
+        ["Newcastle"] = "newcastle.png",
+        ["Nottingham Forest"] = "nottingham-forest.png",
+        ["Sunderland"] = "sunderland.png",
+        ["Tottenham Hotspur"] = "tottenham.png",
+        ["Tottenham"] = "tottenham.png",
+        ["Burnley"] = "burnley.png",
+        ["West Ham United"] = "west-ham-united.png",
+        ["West Ham"] = "west-ham-united.png",
+        ["Leicester City"] = "leicester-city.png",
+        ["Leicester"] = "leicester-city.png",
+        ["Southampton"] = "southampton.png"
+    };
+    private string Monogram => string.Concat(Name.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+        .Where(word => word != "&").Take(3).Select(word => char.ToUpperInvariant(word[0])));
+}

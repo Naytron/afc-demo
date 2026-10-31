@@ -1,0 +1,13 @@
+@inject NavigationManager Navigation
+
+<PageTitle>Service unavailable | AFC Trophy</PageTitle>
+<main class="bootstrap-state">
+    <p class="eyebrow">AFC Trophy</p>
+    <h1>We couldn't start the dashboard.</h1>
+    <p role="alert">The configuration service is unavailable. Your account settings have not changed. Please try again.</p>
+    <button class="primary-button" @onclick="Retry">Retry dashboard</button>
+</main>
+
+@code {
+    private void Retry() => Navigation.NavigateTo(Navigation.Uri, forceLoad: true);
+}

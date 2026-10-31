@@ -2,6 +2,10 @@ namespace Afc.Domain;
 
 public interface IFootballDataProvider
 {
+    IReadOnlyList<Competition> Competitions { get; }
+
+    FootballDataContext DataContext { get; }
+
     Task<IReadOnlyList<Fixture>> GetFixturesAsync(CancellationToken cancellationToken);
 
     Task<IReadOnlyList<Standing>> GetStandingsAsync(

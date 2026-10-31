@@ -6,6 +6,17 @@ namespace Afc.Api;
 
 public sealed class FootballDataOrgProvider : IFootballDataProvider
 {
+    public IReadOnlyList<Competition> Competitions { get; } =
+    [
+        new("PL", "Premier League", "PL", false),
+        new("CL", "UEFA Champions League", "UCL", false),
+        new("FAC", "FA Cup", "FA Cup", false, "knockout"),
+        new("EFL", "Carabao Cup", "EFL Cup", false, "knockout")
+    ];
+
+    public FootballDataContext DataContext { get; } =
+        new(false, "Provider season", null, "Football-data.org · update time not supplied");
+
     private readonly HttpClient httpClient;
     private readonly IMemoryCache cache;
     private readonly FootballDataOptions options;
@@ -52,7 +63,9 @@ public sealed class FootballDataOrgProvider : IFootballDataProvider
                 item.Draw,
                 item.Lost,
                 item.GoalDifference,
-                item.Points)).ToArray();
+                item.Points,
+                item.Team.Name,
+                item.Team.Id.ToString(System.Globalization.CultureInfo.InvariantCulture))).ToArray();
         }) ?? Array.Empty<Standing>();
 
     public Task<Lineup> GetLineupsAsync(string fixtureId, CancellationToken cancellationToken) =>
@@ -83,7 +96,7 @@ public sealed class FootballDataOrgProvider : IFootballDataProvider
         DateTimeOffset UtcDate,
         string Status);
     private sealed record CompetitionItem(int Id, string Name, string? Code);
-    private sealed record TeamItem(string Name);
+    private sealed record TeamItem(string Name, int Id = 0);
     private sealed record StandingsResponse(IReadOnlyList<StandingGroup> Standings);
     private sealed record StandingGroup(IReadOnlyList<StandingItem> Table);
     private sealed record StandingItem(
@@ -93,5 +106,6 @@ public sealed class FootballDataOrgProvider : IFootballDataProvider
         int Draw,
         int Lost,
         int GoalDifference,
-        int Points);
+        int Points,
+        TeamItem Team);
 }

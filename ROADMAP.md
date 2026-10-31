@@ -20,7 +20,7 @@ always available.
 | Feature | Stage | Flag | Default | Rollout approach |
 | --- | --- | --- | --- | --- |
 | Trophy standing screen (home) | 1 | `trophy-screen` | **ON** | GA from Stage 1 |
-| Accounts & social login | 3 | (core, not flagged) | ON | GA at Stage 3 |
+| Accounts & social login | 3 | (core, not flagged) | Configured per environment | Enable after identity tenant/provider setup |
 | Lineup notification | 4 | `lineup-notification` | **ON** | GA; opt‑in per user |
 | Player ratings | 5 | `player-ratings` | OFF | Testers → premium → % audience → GA |
 | Transfer news | 6 | `transfer-news` | OFF | Internal review → GA |
@@ -59,7 +59,7 @@ gantt
 
 - Trophy/standings home + competition detail screens.
 - Deploy to Azure with full CI/CD, previews, and e2e.
-- B2C social login and account opt‑ins.
+- Entra External ID social login and account opt-ins (owner-provisioned tenant).
 - Live lineup notifications (upgrade to API-Football).
 
 ## Mid‑term (Stages 5–7)

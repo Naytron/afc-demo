@@ -67,10 +67,10 @@ jobs:
                 --role "$role" --scope "$appconfig_id"
             fi
           done
-          ./scripts/configure-app-configuration.sh rg-afc-dev dev
+          bash scripts/configure-app-configuration.sh rg-afc-dev dev
       - name: Build PWA for deployed API
         run: |
-          printf '{\n  "ApiBaseUrl": "%s/"\n}\n' "${{ steps.provision.outputs.api_url }}" > src/afc-web/wwwroot/appsettings.Production.json
+          bash scripts/write-web-configuration.sh dev
           dotnet publish src/afc-web/Afc.Web.csproj --configuration Release --output ./artifacts/web
       - name: Read deployment token
         run: |

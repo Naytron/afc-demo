@@ -1,0 +1,19 @@
+@page "/authentication/{Action}"
+@inject PublicAppConfiguration Configuration
+
+<PageTitle>Account sign-in</PageTitle>
+
+@if (Configuration.Authentication.Enabled)
+{
+    <RemoteAuthenticatorView Action="@Action" />
+}
+else
+{
+    <p role="alert">Sign-in is not configured for this environment.</p>
+    <a href="/">Return to the Trophy Cabinet</a>
+}
+
+@code {
+    [Parameter]
+    public string? Action { get; set; }
+}

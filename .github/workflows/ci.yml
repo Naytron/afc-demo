@@ -28,6 +28,8 @@ jobs:
         run: dotnet build afc-demo.slnx --no-restore -c Release
       - name: Test
         run: dotnet test afc-demo.slnx --no-build -c Release
+      - name: Test configuration seeding
+        run: bash tests/scripts/configuration.test.sh
       - name: Validate Bicep
         run: az bicep build --file infra/main.bicep
 

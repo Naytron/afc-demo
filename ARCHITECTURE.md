@@ -24,7 +24,7 @@ flowchart TB
     end
 
     footballData["3rd-party football data\n(football-data.org / API-Football)"]:::ext
-    b2c["Azure AD B2C\n(Google / Apple / X)"]:::ext
+    b2c["Entra External ID\n(Google / Apple; X pending provider support)"]:::ext
     foundry["Microsoft Foundry\n(models)"]:::ext
     push["Push / notification channel"]:::ext
 
@@ -79,7 +79,7 @@ flowchart LR
 
     subgraph obs["Cross-cutting"]
         appi["App Insights / Log Analytics"]
-        b2c["Azure AD B2C"]
+        b2c["Entra External ID"]
     end
 
     ext["Football data provider\n(IFootballDataProvider)"]:::ext
@@ -161,7 +161,7 @@ Adds: Bicep IaC, resource groups per environment, App Configuration, monitoring,
 
 ```mermaid
 flowchart LR
-    web3["Web PWA"] --> b2c3["Azure AD B2C\n(Google/Apple/X)"]
+    web3["Web PWA"] --> b2c3["Entra External ID\n(Google/Apple)"]
     web3 --> api3["Core API"]
     api3 --> cosmos3["Cosmos DB\n(users, opt-ins)"]
     api3 --> appcfg3["App Configuration"]
@@ -285,7 +285,7 @@ See [docs/CI_CD.md](./docs/CI_CD.md) for workflow skeletons, runner groups, and 
 | Pillar | How the design addresses it |
 | --- | --- |
 | **Reliability** | Container Apps revisions + health probes; event‑driven ingestion decoupled via Event Hubs; Cosmos DB SLA + retry policies; staged rollout keeps a known‑good baseline; provider abstraction avoids single 3rd‑party lock. |
-| **Security** | Azure AD B2C for identity; managed identities everywhere (no keys in code); Key Vault for secrets; APIM for gateway policy, throttling, and product keys; least‑privilege RBAC per subscription; see [SECURITY.md](./SECURITY.md). |
+| **Security** | Entra External ID for customer identity; managed identities everywhere (no keys in code); Key Vault for secrets; APIM for gateway policy, throttling, and product keys; least‑privilege RBAC per subscription; see [SECURITY.md](./SECURITY.md). |
 | **Cost Optimization** | Scale‑to‑zero Container Apps + Functions consumption; free/low SKUs in `afc-dev`; pooled non‑prod AI capacity in `afc-platform`; feature flags avoid shipping idle compute; free football data tier until paid data is required. |
 | **Operational Excellence** | Everything as code (Bicep + Mermaid + workflows); per‑stage checklists; App Insights/Log Analytics; agentic GitHub for routine PRs; changelog + ADRs. |
 | **Performance Efficiency** | CDN‑delivered static PWA; async ingestion; AI Search for fast retrieval; Cosmos partitioning by competition/season; Foundry model selection per workload. |

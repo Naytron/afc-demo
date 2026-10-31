@@ -144,8 +144,18 @@ resource web 'Microsoft.Web/staticSites@2023-12-01' = {
     tier: 'Free'
   }
   properties: {
-    allowConfigFileUpdates: false
+    allowConfigFileUpdates: true
     enterpriseGradeCdnStatus: 'Disabled'
+  }
+}
+
+module accounts 'accounts.bicep' = {
+  name: 'accounts-${environment}'
+  params: {
+    environment: environment
+    location: location
+    tags: tags
+    apiPrincipalId: api.identity.principalId
   }
 }
 
@@ -155,3 +165,5 @@ output appConfigurationEndpoint string = appConfiguration.properties.endpoint
 output appConfigurationId string = appConfiguration.id
 output staticWebAppName string = web.name
 output staticWebAppDefaultHostname string = web.properties.defaultHostname
+output cosmosEndpoint string = accounts.outputs.cosmosEndpoint
+output keyVaultUri string = accounts.outputs.keyVaultUri

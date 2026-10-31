@@ -14,11 +14,15 @@ Well‑Architected Framework and the WAF‑for‑AI guidance. Security controls 
 
 ### End users
 
-- **Azure AD B2C** provides sign‑up / sign‑in with social identity providers: **Google, Apple, X**.
+- A configured **Microsoft Entra External ID external tenant** provides customer sign-up/sign-in.
+  Google and Apple have documented federation setup. X is not a documented built-in provider, so
+  don't promise it without a separately reviewed integration. Existing Azure AD B2C tenants may be
+  used; B2C stopped accepting new customer purchases on May 1, 2025.
 - Anonymous users can always use the default **Trophy** screen; account‑only features require a valid
-  B2C token.
+  OIDC access token.
 - Web app uses **PKCE / authorization code flow**; tokens are validated by the Core API (issuer,
-  audience, expiry, signature).
+  audience, expiry, signature, and required delegated scope). Pin the API's expected issuer to the
+  value advertised in the tenant's OIDC discovery document.
 
 ### Service‑to‑service
 
@@ -62,7 +66,8 @@ Well‑Architected Framework and the WAF‑for‑AI guidance. Security controls 
 ## 4. Data protection & privacy
 
 - **Encryption in transit** (TLS) and **at rest** (platform‑managed keys; CMK optional).
-- Cosmos DB partitioned by non‑PII keys where possible; user PII limited to what B2C provides + opt‑in
+- Cosmos DB partitioned by non‑PII keys where possible; user PII limited to what the identity
+  provider provides + opt-in
   flags.
 - **Data minimization**: store only what a feature needs. User ratings are attributable but contain no
   sensitive personal data.
@@ -87,7 +92,7 @@ Well‑Architected Framework and the WAF‑for‑AI guidance. Security controls 
 
 | Threat | Example | Mitigation |
 | --- | --- | --- |
-| **Spoofing** | Fake tokens / IdP impersonation | B2C token validation, OIDC federation, no static creds |
+| **Spoofing** | Fake tokens / IdP impersonation | OIDC token validation, OIDC federation, no static creds |
 | **Tampering** | Altering ratings/content | AuthZ on writes, server‑side validation, audit logs |
 | **Repudiation** | Denying an admin change | Audit trail via App Insights + APIM logs |
 | **Information disclosure** | Leaking keys/PII | Key Vault + managed identity, least‑privilege RBAC, secret scanning |

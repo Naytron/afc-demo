@@ -9,6 +9,14 @@ namespace Afc.Web.Tests;
 
 public sealed class HomeTests : BunitContext
 {
+    public HomeTests()
+    {
+        JSInterop.SetupVoid("afcNavigation.restore").SetVoidResult();
+        Services.AddSingleton(new PublicAppConfiguration(
+            "AFC Trophy", "Test", "configuration-test",
+            new PublicAuthenticationConfiguration(false, "", "", "", "")));
+    }
+
     [Fact]
     public void Home_RendersFourTrophiesAndEliminatedState()
     {
@@ -20,7 +28,10 @@ public sealed class HomeTests : BunitContext
         {
             Assert.Equal(4, cut.FindAll(".trophy").Count);
             Assert.Equal(2, cut.FindAll(".trophy.eliminated").Count);
-            Assert.Contains("Continue with Google", cut.Markup, StringComparison.Ordinal);
+            Assert.Contains("Coming soon", cut.Markup, StringComparison.Ordinal);
+            Assert.DoesNotContain("Continue with Google", cut.Markup, StringComparison.Ordinal);
+            Assert.DoesNotContain("Lineup alerts are on", cut.Markup, StringComparison.Ordinal);
+            Assert.Contains("configuration-test", cut.Markup, StringComparison.Ordinal);
         });
     }
 
@@ -56,10 +67,10 @@ public sealed class HomeTests : BunitContext
 
         private static CompetitionSnapshot Snapshot(string id, bool eliminated)
         {
-            var competition = new Competition(id, id, id, eliminated);
+            var competition = new Competition(id, id, id, eliminated, eliminated ? "knockout" : "league");
             return new CompetitionSnapshot(
                 competition,
-                [new Standing(competition, 1, 8, 7, 1, 0, 18, 22)]);
+                eliminated ? [] : [new Standing(competition, 2, 8, 7, 1, 0, 18, 22, "Arsenal", "57")]);
         }
     }
 }
