@@ -1,0 +1,70 @@
+name: infrastructure-preview
+
+on:
+  pull_request:
+    paths:
+      - 'infra/**'
+      - 'scripts/*infrastructure*'
+      - '.github/workflows/*'
+  schedule:
+    - cron: '30 7 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: infrastructure-preview-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  preview:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false
+    strategy:
+      fail-fast: false
+      matrix:
+        environment: [dev, prod]
+    runs-on: ubuntu-latest
+    environment: preview-${{ matrix.environment }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout proposed infrastructure
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - name: Require protected preview identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_ENV: ${{ matrix.environment }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/environments/preview-$TARGET_ENV" > environment.json
+          node scripts/delivery.mjs reviewers environment.json
+      - name: Azure login
+        uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5 # v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Preview and report drift
+        id: preview
+        env:
+          TARGET_ENV: ${{ matrix.environment }}
+          ACR_RESOURCE_ID: ${{ vars.ACR_RESOURCE_ID }}
+          ACR_LOGIN_SERVER: ${{ vars.ACR_LOGIN_SERVER }}
+          RESOURCE_OWNER: ${{ vars.RESOURCE_OWNER }}
+          COST_CENTER: ${{ vars.COST_CENTER }}
+        run: |
+          mkdir -p artifacts/preview
+          bash scripts/preview-infrastructure.sh "$TARGET_ENV" "$ACR_LOGIN_SERVER/afc-api:bootstrap" artifacts/preview/what-if.json
+      - name: Flag scheduled drift
+        if: github.event_name == 'schedule' && steps.preview.outputs.changed == 'true'
+        run: |
+          echo "Infrastructure drift detected. Review private what-if evidence; no changes were applied." >&2
+          exit 1
+      - name: Retain private preview evidence
+        if: always()
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
+        with:
+          name: preview-${{ matrix.environment }}
+          path: artifacts/preview
+          retention-days: 7

@@ -8,6 +8,14 @@ All notable changes to this project are documented here. The format is based on
 
 ### Added
 
+- Hardened Bicep delivery: shared validation gates before dev release builds, checksum-verified
+  frontend and digest-pinned API promotion after dev acceptance, approved/rechecked infrastructure
+  changes, protected PR/weekly drift previews, and Bicep-owned runtime RBAC with existing GUID
+  adoption. Added workflow/provenance/approval regression tests and published WASM configuration
+  tests. Public per-environment configuration is now injected after publish, without rebuilding.
+  New protected environments and Azure federation/RBAC setup are required before activating these
+  workflows; production artifacts are never rebuilt and drift is never auto-applied.
+
 - API-Football foundation for Arsenal Premier League fixtures and standings, with explicit
   provider/season/key validation, bounded requests, caching, safe provider failures and synthetic
   HTTP contract tests. Mock remains the default; live activation requires credentials and coverage

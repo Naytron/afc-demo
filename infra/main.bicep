@@ -11,6 +11,14 @@ param owner string
 param costCenter string
 param acrLoginServer string
 param containerImage string
+param acrResourceId string
+param apiConfigurationAssignmentName string = guid(resourceGroup().id, 'afc-api-${environment}', 'configuration-reader')
+param workflowConfigurationAssignmentName string = guid(resourceGroup().id, 'afc-gh-${environment}', 'configuration-owner')
+param registryAssignmentName string = guid(acrResourceId, resourceGroup().id, 'afc-api-${environment}', 'AcrPull')
+
+resource workflowIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' existing = {
+  name: 'afc-gh-${environment}'
+}
 
 var tags = {
   app: 'afc'
@@ -156,6 +164,36 @@ module accounts 'accounts.bicep' = {
     location: location
     tags: tags
     apiPrincipalId: api.identity.principalId
+  }
+}
+
+resource apiConfigurationReader 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: apiConfigurationAssignmentName
+  scope: appConfiguration
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '516239f1-63e1-4d78-a4de-a74fb236a071')
+    principalId: api.identity.principalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+resource workflowConfigurationOwner 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: workflowConfigurationAssignmentName
+  scope: appConfiguration
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '5ae67dd6-50cb-40e7-96ff-dc2bfa4b606b')
+    principalId: workflowIdentity.properties.principalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+module registryAccess 'registry-access.bicep' = {
+  name: 'registry-access-${environment}'
+  scope: resourceGroup(split(acrResourceId, '/')[2], split(acrResourceId, '/')[4])
+  params: {
+    registryName: split(acrResourceId, '/')[8]
+    apiPrincipalId: api.identity.principalId
+    assignmentName: registryAssignmentName
   }
 }
 

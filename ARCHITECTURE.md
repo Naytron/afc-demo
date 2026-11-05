@@ -259,13 +259,20 @@ flowchart LR
     ci --> preview["Preview deploy (SWA preview / dev)"]
     preview --> e2e["e2e (Playwright) + smoke"]
     e2e --> merge["Merge to main"]
-    merge --> cddev["CD → afc-dev"]
-    cddev --> gate{"Manual approval\n(prod environment)"}
-    gate --> cdprod["CD → afc-prod"]
-    manual["workflow_dispatch\n(manual test / targeted deploy)"] --> cddev
+    merge --> validation["Shared validation at exact commit"]
+    validation --> build["Build image digest + neutral frontend once"]
+    build --> infra["Bicep what-if + approved changes"]
+    infra --> cddev["Deploy dev + smoke + browser acceptance"]
+    cddev --> bundle["Verified immutable release bundle"]
+    bundle --> gate{"Production approval"}
+    gate --> cdprod["Promote same artifacts to prod"]
 ```
 
-See [docs/CI_CD.md](./docs/CI_CD.md) for workflow skeletons, runner groups, and environments.
+See [docs/CI_CD.md](./docs/CI_CD.md) for workflow gates, identity setup, ownership and drift reporting.
+Bicep maintains infrastructure and access roles; application releases own image updates and public
+environment configuration. Production frontend startup reads a separate `deployment-config.json`;
+the same frontend binaries are promoted without embedding dev settings. Weekly protected what-if
+checks report drift but never automatically remediate it.
 
 ---
 

@@ -1,0 +1,191 @@
+name: deploy
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        required: true
+        type: string
+      source-sha:
+        required: true
+        type: string
+      source-run:
+        required: true
+        type: string
+      artifact-name:
+        required: true
+        type: string
+    outputs:
+      api-url:
+        value: ${{ jobs.application.outputs.api-url }}
+      web-url:
+        value: ${{ jobs.application.outputs.web-url }}
+
+permissions:
+  contents: read
+  actions: read
+  id-token: write
+
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    outputs:
+      changed: ${{ steps.preview.outputs.changed }}
+    steps:
+      - name: Checkout exact release source
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ inputs.source-sha }}
+      - name: Verify artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.source-run }}
+          SOURCE_SHA: ${{ inputs.source-sha }}
+          ARTIFACT_NAME: ${{ inputs.artifact-name }}
+        run: |
+          gh run download "$SOURCE_RUN" --repo "$GITHUB_REPOSITORY" --name "$ARTIFACT_NAME" --dir artifacts/release
+          node scripts/delivery.mjs verify artifacts/release "$SOURCE_SHA"
+      - name: Azure login
+        uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5 # v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Preview infrastructure with current image
+        id: preview
+        env:
+          TARGET_ENV: ${{ inputs.environment }}
+          ACR_RESOURCE_ID: ${{ vars.ACR_RESOURCE_ID }}
+          RESOURCE_OWNER: ${{ vars.RESOURCE_OWNER }}
+          COST_CENTER: ${{ vars.COST_CENTER }}
+        run: |
+          mkdir -p artifacts/preview
+          image="$(node -p "JSON.parse(require('fs').readFileSync('artifacts/release/release.json')).image")"
+          bash scripts/preview-infrastructure.sh "$TARGET_ENV" "$image" artifacts/preview/what-if.json
+      - name: Retain private review evidence
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
+        with:
+          name: infrastructure-${{ inputs.environment }}
+          path: artifacts/preview
+          retention-days: 7
+          if-no-files-found: error
+
+  infrastructure:
+    needs: preview
+    if: needs.preview.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    environment: infra-${{ inputs.environment }}
+    steps:
+      - name: Checkout exact release source
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ inputs.source-sha }}
+      - name: Require configured infrastructure approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_ENV: ${{ inputs.environment }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/environments/infra-$TARGET_ENV" > environment.json
+          node scripts/delivery.mjs reviewers environment.json
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --name "infrastructure-$TARGET_ENV" --dir artifacts/preview
+      - name: Azure login
+        uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5 # v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Recheck approved changes and apply incremental Bicep
+        env:
+          TARGET_ENV: ${{ inputs.environment }}
+          ACR_RESOURCE_ID: ${{ vars.ACR_RESOURCE_ID }}
+          RESOURCE_OWNER: ${{ vars.RESOURCE_OWNER }}
+          COST_CENTER: ${{ vars.COST_CENTER }}
+        run: bash scripts/apply-infrastructure.sh "$TARGET_ENV" artifacts/preview/what-if.json
+
+  application:
+    needs: [preview, infrastructure]
+    if: >-
+      always() && needs.preview.result == 'success' &&
+      (needs.infrastructure.result == 'success' || needs.infrastructure.result == 'skipped')
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    outputs:
+      api-url: ${{ steps.api.outputs.url }}
+      web-url: ${{ steps.web.outputs.static_web_app_url }}
+    steps:
+      - name: Checkout exact release source
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ inputs.source-sha }}
+      - name: Retrieve and verify release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.source-run }}
+          SOURCE_SHA: ${{ inputs.source-sha }}
+          ARTIFACT_NAME: ${{ inputs.artifact-name }}
+          TARGET_ENV: ${{ inputs.environment }}
+        run: |
+          if [ "$TARGET_ENV" = prod ]; then
+            gh api "repos/$GITHUB_REPOSITORY/environments/prod" > environment.json
+            node scripts/delivery.mjs reviewers environment.json
+          fi
+          gh run download "$SOURCE_RUN" --repo "$GITHUB_REPOSITORY" --name "$ARTIFACT_NAME" --dir artifacts/release
+          node scripts/delivery.mjs verify artifacts/release "$SOURCE_SHA"
+          mkdir -p artifacts/web
+          tar -xzf artifacts/release/web.tar.gz -C artifacts/web
+          jq '{commit,webSha256}' artifacts/release/release.json > artifacts/web/release-version.json
+      - name: Azure login
+        uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5 # v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Deploy immutable API image and public environment configuration
+        id: api
+        env:
+          TARGET_ENV: ${{ inputs.environment }}
+          ACR_LOGIN_SERVER: ${{ vars.ACR_LOGIN_SERVER }}
+          ACR_NAME: ${{ vars.ACR_NAME }}
+        run: |
+          image="$(node -p "JSON.parse(require('fs').readFileSync('artifacts/release/release.json')).image")"
+          case "$image" in
+            "$ACR_LOGIN_SERVER"/afc-api@sha256:*) ;;
+            *) echo "Release image does not belong to the configured registry." >&2; exit 1 ;;
+          esac
+          az acr repository show --name "$ACR_NAME" --image "${image#*/}" --output none
+          az containerapp update --name "afc-api-$TARGET_ENV" --resource-group "rg-afc-$TARGET_ENV" \
+            --image "$image" --output none
+          bash scripts/wait-api.sh "$TARGET_ENV" "$image"
+          bash scripts/configure-app-configuration.sh "rg-afc-$TARGET_ENV" "$TARGET_ENV"
+          bash scripts/write-web-configuration.sh "$TARGET_ENV" artifacts/web/deployment-config.json
+          url="$(az containerapp show --name "afc-api-$TARGET_ENV" --resource-group "rg-afc-$TARGET_ENV" \
+            --query properties.configuration.ingress.fqdn --output tsv)"
+          test -n "$url"
+          echo "url=https://$url" >> "$GITHUB_OUTPUT"
+          curl --fail --silent --show-error --connect-timeout 10 --max-time 30 \
+            --retry 12 --retry-all-errors --retry-delay 5 --retry-max-time 180 "https://$url/health"
+      - name: Read masked SWA deployment token
+        env:
+          TARGET_ENV: ${{ inputs.environment }}
+        run: |
+          token="$(az staticwebapp secrets list --name "afc-web-$TARGET_ENV" --resource-group "rg-afc-$TARGET_ENV" \
+            --query properties.apiKey --output tsv)"
+          test -n "$token"
+          echo "::add-mask::$token"
+          echo "SWA_TOKEN=$token" >> "$GITHUB_ENV"
+      - name: Deploy frontend artifact without rebuilding
+        id: web
+        uses: Azure/static-web-apps-deploy@1a947af9992250f3bc2e68ad0754c0b0c11566c9 # v1
+        with:
+          action: upload
+          app_location: artifacts/web
+          skip_app_build: true
+          azure_static_web_apps_api_token: ${{ env.SWA_TOKEN }}
+      - name: Smoke check
+        env:
+          SITE_URL: ${{ steps.web.outputs.static_web_app_url }}
+          API_URL: ${{ steps.api.outputs.url }}
+          SOURCE_SHA: ${{ inputs.source-sha }}
+        run: bash scripts/smoke.sh "$SITE_URL" "$API_URL" "$SOURCE_SHA" "$(jq -r .webSha256 artifacts/release/release.json)"

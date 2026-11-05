@@ -3,7 +3,7 @@ set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 temp_dir="$(mktemp -d)"
-trap 'rm -f "$temp_dir/az" "$temp_dir/curl" "$temp_dir/calls"; rmdir "$temp_dir"' EXIT
+trap 'rm -f "$temp_dir/az" "$temp_dir/curl" "$temp_dir/calls" "$temp_dir/public.json"; rmdir "$temp_dir"' EXIT
 export AZ_TEST_LOG="$temp_dir/calls"
 
 cat > "$temp_dir/az" <<'MOCK'
@@ -17,6 +17,7 @@ case "$*" in
     {"key":"FootballData:Provider","value":"FootballDataOrg","label":null},
     {"key":".appconfig.featureflag/search","value":"enabled","label":null}
   ]' ;;
+  "appconfig kv show "*) echo "${TEST_API_URL:-https://api.example.test/}" ;;
   "containerapp show "*) echo "api.example.test" ;;
   "cosmosdb list "*) echo "https://cosmos.example.test/" ;;
   "appconfig kv set "*|"appconfig feature "*) ;;
@@ -46,6 +47,13 @@ fi
 if PATH="$temp_dir:$PATH" bash "$root/scripts/configure-app-configuration.sh" rg-afc-dev invalid 2>/dev/null; then
   echo "Invalid environment was accepted." >&2
   exit 1
+fi
+
+PATH="$temp_dir:$PATH" bash "$root/scripts/write-web-configuration.sh" prod "$temp_dir/public.json"
+jq -e 'keys == ["ApiBaseUrl"] and .ApiBaseUrl == "https://api.example.test/"' "$temp_dir/public.json" > /dev/null
+if TEST_API_URL="https://user:secret@api.example.test/" PATH="$temp_dir:$PATH" \
+  bash "$root/scripts/write-web-configuration.sh" prod "$temp_dir/public.json"; then
+  echo "Credentials were accepted in public configuration." >&2; exit 1
 fi
 
 : > "$AZ_TEST_LOG"

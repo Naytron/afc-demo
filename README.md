@@ -120,7 +120,7 @@ still need an end-to-end check before enabling real data in dev.
 | [docs/EXECUTION_PLAYBOOK.md](./docs/EXECUTION_PLAYBOOK.md) | How to drive each stage: per‑stage loop, test gates, one PR per stage |
 | [docs/STAGE_PROMPTS.md](./docs/STAGE_PROMPTS.md) | Scoped, testable kickoff prompt per stage (Stages 2–9) |
 | [docs/BOOTSTRAP_PROMPT.md](./docs/BOOTSTRAP_PROMPT.md) | The engineered prompt that generates Stage 1 |
-| [docs/CI_CD.md](./docs/CI_CD.md) | GitHub Enterprise CI/CD strategy + workflow skeletons |
+| [docs/CI_CD.md](./docs/CI_CD.md) | Validation gates, immutable promotion, Bicep approval/drift and setup |
 | [docs/ADR/0001-football-data-provider.md](./docs/ADR/0001-football-data-provider.md) | 3rd‑party football data API decision |
 
 ## Feature summary

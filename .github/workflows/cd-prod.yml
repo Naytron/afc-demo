@@ -4,88 +4,67 @@ on:
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      dev-run-id:
+        description: Successful cd-dev run containing the verified-release artifact
+        required: true
+        type: string
 
 permissions:
   contents: read
-  id-token: write
+  actions: read
 
 concurrency:
   group: cd-prod
   cancel-in-progress: false
 
 jobs:
-  deploy:
+  provenance:
     runs-on: ubuntu-latest
-    environment: prod
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
+      run: ${{ steps.source.outputs.run }}
     steps:
-      - name: Checkout
+      - name: Checkout trusted promotion controls
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-      - name: Set up .NET
-        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
         with:
-          dotnet-version: '10.0.x'
-      - name: Azure login
-        uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5 # v2
-        with:
-          client-id: ${{ vars.AZURE_CLIENT_ID }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      - name: Build API image
-        run: az acr build --registry "${{ vars.ACR_NAME }}" --image "afc-api:${{ github.sha }}" --file src/afc-api/Dockerfile .
-      - name: Provision application stack
-        id: provision
+          ref: main
+          fetch-depth: 0
+      - name: Verify successful dev acceptance at the release commit
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEV_RUN_ID: ${{ inputs.dev-run-id }}
+          RELEASE_SHA: ${{ github.sha }}
         run: |
-          result="$(az deployment group create \
-            --resource-group rg-afc-prod \
-            --template-file infra/main.bicep \
-            --parameters infra/params.prod.bicepparam \
-            --parameters owner="${{ vars.RESOURCE_OWNER }}" costCenter="${{ vars.COST_CENTER }}" \
-              acrLoginServer="${{ vars.ACR_LOGIN_SERVER }}" \
-              containerImage="${{ vars.ACR_LOGIN_SERVER }}/afc-api:${{ github.sha }}" \
-            --query properties.outputs --output json)"
-          echo "api_url=$(jq -r '.apiUrl.value' <<< "$result")" >> "$GITHUB_OUTPUT"
-          echo "web_name=$(jq -r '.staticWebAppName.value' <<< "$result")" >> "$GITHUB_OUTPUT"
-      - name: Grant API pull access
-        run: |
-          principal_id="$(az containerapp identity show --name afc-api-prod --resource-group rg-afc-prod --query principalId --output tsv)"
-          assignment_count="$(az role assignment list --assignee-object-id "$principal_id" --role AcrPull \
-            --scope "${{ vars.ACR_RESOURCE_ID }}" --query 'length(@)' --output tsv)"
-          if [ "$assignment_count" = "0" ]; then
-            az role assignment create --assignee-object-id "$principal_id" --assignee-principal-type ServicePrincipal \
-              --role AcrPull --scope "${{ vars.ACR_RESOURCE_ID }}"
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            test "$GITHUB_REF" = refs/heads/main
+            [[ "$DEV_RUN_ID" =~ ^[1-9][0-9]*$ ]]
+          else
+            DEV_RUN_ID="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/cd-dev.yml/runs?head_sha=$RELEASE_SHA&status=success&event=push&branch=main&per_page=100" \
+              --jq '.workflow_runs[0].id // empty')"
+            test -n "$DEV_RUN_ID"
           fi
-      - name: Configure API feature access
-        run: |
-          appconfig_id="$(az appconfig show --name afc-appconfig-prod --resource-group rg-afc-prod --query id --output tsv)"
-          api_principal_id="$(az containerapp identity show --name afc-api-prod --resource-group rg-afc-prod --query principalId --output tsv)"
-          workflow_principal_id="$(az identity show --name afc-gh-prod --resource-group rg-afc-prod --query principalId --output tsv)"
-          for assignment in "$api_principal_id:App Configuration Data Reader" "$workflow_principal_id:App Configuration Data Owner"; do
-            principal_id="${assignment%%:*}"
-            role="${assignment#*:}"
-            assignment_count="$(az role assignment list --assignee-object-id "$principal_id" --role "$role" --scope "$appconfig_id" --query 'length(@)' --output tsv)"
-            if [ "$assignment_count" = "0" ]; then
-              az role assignment create --assignee-object-id "$principal_id" --assignee-principal-type ServicePrincipal \
-                --role "$role" --scope "$appconfig_id"
-            fi
-          done
-          bash scripts/configure-app-configuration.sh rg-afc-prod prod
-      - name: Build PWA for deployed API
-        run: |
-          bash scripts/write-web-configuration.sh prod
-          dotnet publish src/afc-web/Afc.Web.csproj --configuration Release --output ./artifacts/web
-      - name: Read deployment token
-        run: |
-          token="$(az staticwebapp secrets list --name "${{ steps.provision.outputs.web_name }}" \
-            --resource-group rg-afc-prod --query properties.apiKey --output tsv)"
-          echo "::add-mask::$token"
-          echo "azure_static_web_apps_api_token=$token" >> "$GITHUB_ENV"
-      - name: Deploy PWA
-        id: deploy
-        uses: Azure/static-web-apps-deploy@1a947af9992250f3bc2e68ad0754c0b0c11566c9 # v1
-        with:
-          action: upload
-          app_location: artifacts/web/wwwroot
-          skip_app_build: true
-          azure_static_web_apps_api_token: ${{ env.azure_static_web_apps_api_token }}
-      - name: Smoke test deployed application
-        run: ./scripts/smoke.sh "${{ steps.deploy.outputs.static_web_app_url }}" "${{ steps.provision.outputs.api_url }}"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$DEV_RUN_ID" > source-run.json
+          sha="$(jq -r .head_sha source-run.json)"
+          if [ "$GITHUB_EVENT_NAME" = release ]; then test "$sha" = "$RELEASE_SHA"; fi
+          node scripts/delivery.mjs verify-run source-run.json "$sha"
+          git merge-base --is-ancestor "$sha" origin/main
+          gh run download "$DEV_RUN_ID" --repo "$GITHUB_REPOSITORY" --name verified-release --dir artifacts/release
+          node scripts/delivery.mjs verify artifacts/release "$sha"
+          test "$(jq -r .runId artifacts/release/release.json)" = "$DEV_RUN_ID"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "run=$DEV_RUN_ID" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    needs: provenance
+    uses: ./.github/workflows/deploy.yml
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    with:
+      environment: prod
+      source-sha: ${{ needs.provenance.outputs.sha }}
+      source-run: ${{ needs.provenance.outputs.run }}
+      artifact-name: verified-release

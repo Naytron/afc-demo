@@ -168,6 +168,14 @@ redeploy**. Local development falls back to JSON flags so the app runs offline. 
 
 ## 6. Troubleshooting
 
+- **Delivery blocked by a missing environment/permission** → configure the new protected
+  `infra-dev`, `infra-prod`, `preview-dev` and `preview-prod` environments and their OIDC identities
+  using [the delivery setup guide](./docs/CI_CD.md#4-environment-and-identity-setup). No unsafe
+  approval fallback is provided.
+- **Published frontend cannot start** → deploy its separate public `deployment-config.json` after
+  publish using `bash scripts/write-web-configuration.sh <env> <published-wwwroot>/deployment-config.json`.
+  Do not embed dev configuration in the production frontend build.
+
 - **Aspire won't start containers** → ensure Docker Desktop is running.
 - **401 from API locally** → identity not needed for the Trophy screen; only account features require a
   token (Stage 3+).

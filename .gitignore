@@ -47,3 +47,4 @@ src/afc-web/wwwroot/appsettings.Production.json
 
 # ---- Aspire local state ----
 src/afc-apphost/aspire.config.json
+src/afc-web/wwwroot/deployment-config.json

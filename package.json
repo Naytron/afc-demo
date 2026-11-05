@@ -2,9 +2,12 @@
   "name": "afc-demo-e2e",
   "private": true,
   "scripts": {
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "test:delivery": "node --test tests/scripts/delivery.test.mjs",
+    "test:published": "dotnet publish src/afc-web/Afc.Web.csproj --configuration Release --output artifacts/published-test && playwright test --config playwright.published.config.ts"
   },
   "devDependencies": {
-    "@playwright/test": "1.64.1"
+    "@playwright/test": "1.64.1",
+    "yaml": "2.9.1"
   }
 }

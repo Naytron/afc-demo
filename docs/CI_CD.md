@@ -1,243 +1,184 @@
-# CI/CD — AFC Demo (GitHub Enterprise)
+# CI/CD — AFC Demo
 
-Strategy and workflows for building, testing, and deploying AFC Demo. Stage 1 supplies `ci.yml`;
-Stage 2 adds the live `cd-dev.yml`, `cd-prod.yml`, `e2e.yml`, and `manual-test.yml` workflows under
-`.github/workflows/`.
+Bicep owns the Azure application infrastructure. GitHub Actions validates source, builds a release
+once, accepts it in dev, and promotes the same artifacts to production. Terraform is not used.
+These controls are repository implementation; environment/RBAC setup must be completed before the
+new workflows can deploy. Nothing here authorizes an automatic PR merge.
 
-> **Security baseline for every workflow**
->
-> - **Pin every `uses:` to a full‑length commit SHA** with a version comment; **Dependabot** keeps
->   them current. Never use `@main`/`@latest`/major‑tag references.
-> - **Least‑privilege `permissions:`** at workflow level (default `contents: read`); grant
->   `id-token: write` only where OIDC login is needed.
-> - **`concurrency:`** per branch/workflow to cancel superseded runs.
-> - **OIDC federation** to Azure — **no stored cloud credentials**.
-> - Environment secrets + **required reviewers** on `prod`.
+## 1. Validation and release gates
 
----
-
-## 1. Environments & runner groups
-
-- **GitHub Environments:** `dev` (auto‑deploy from `main`) and `prod` (required reviewers,
-  branch = `main`, wait timer optional).
-- **Runner group `afc-runners`:** self‑hosted runners in `afc-platform` for jobs needing private
-  network access (e.g., APIM/admin); GitHub‑hosted runners for build/test/e2e. Restrict the group to
-  the `afc-demo` repo/org and to protected branches.
-- **OIDC:** federated credentials per environment map to least‑privilege Azure RBAC on `afc-dev` /
-  `afc-prod`.
-
-## 2. Workflow inventory
-
-| File (kebab-case) | Trigger | Purpose |
+| Workflow | Trigger | Responsibility |
 | --- | --- | --- |
-| `ci.yml` | `pull_request`, `push: main` | Build + unit/component + lint + IaC validate |
-| `e2e.yml` | `pull_request` (after preview), nightly `schedule` | PWA preview + Playwright e2e + smoke |
-| `cd-dev.yml` | `push: main` | Deploy to `afc-dev` (SWA + Container App) |
-| `cd-prod.yml` | `workflow_dispatch`, release published | Approved deploy to `afc-prod` |
-| `manual-test.yml` | `workflow_dispatch` (inputs) | Ad‑hoc/manual test run against a chosen env |
-| `codeql.yml` | `pull_request`, `schedule` | Static analysis (security) |
+| `ci.yml` | PR, main push | Calls shared `validation.yml` |
+| `validation.yml` | Reusable workflow | Release build, unit/component tests, delivery/configuration tests, Bicep/parameter compilation, Markdown lint, local and published browser tests |
+| `cd-dev.yml` | Main push | Calls validation first; only then builds, previews/applies infrastructure, deploys and accepts the release |
+| `deploy.yml` | Reusable workflow | Verifies artifacts, previews infrastructure, gates changes, deploys image/config/frontend and smoke-tests |
+| `cd-prod.yml` | Published release, manual dispatch | Requires a successful main-push dev run and its verified artifacts; never rebuilds |
+| `infrastructure-preview.yml` | Relevant PR, weekly Monday schedule, manual dispatch | Approved dev/prod what-if previews; scheduled drift fails the run; never applies |
+| `e2e.yml` | PR, nightly | Supplementary deployed frontend preview against dev API |
+| `manual-test.yml` | Manual dispatch | Existing ad-hoc smoke/API/browser harness |
+| `docs-lint.yml` | Documentation changes | Supplementary Markdown lint |
 
----
+Dev deployment has a direct dependency on both shared validation jobs, not a race with independent
+CI or a `workflow_run` that might select another commit. Any failed, cancelled or skipped validation
+prevents a release build. Production additionally verifies the source run event, workflow path,
+main branch, exact SHA, successful conclusion and membership in main history.
 
-## 3. Skeletons
+Configure main protection to require `CI validation / build-test` and `CI validation / e2e`.
+Check the actual displayed contexts on the first PR before updating protection if GitHub naming
+changes. Documentation lint is included in the always-running shared validation gate, avoiding a
+required path-filtered check that never starts.
 
-### `ci.yml`
+## 2. Build once, promote without rebuilding
 
-```yaml
-name: ci
-on:
-  pull_request:
-  push:
-    branches: [main]
+After validation, dev builds one API image in the shared ACR and one neutral frontend archive.
+The image tag includes commit/run/attempt, is write/delete locked, and deployments use its immutable
+`sha256` digest. `candidate` contains `web.tar.gz` and `release.json` (commit, source run, image
+digest, frontend checksum). The same source SHA supplies Bicep and deployment scripts.
 
-permissions:
-  contents: read
+Dev must finish infrastructure approval/apply, deployment, latest-ready-revision verification,
+smoke tests and deployed Playwright journeys before uploading `verified-release`. Production
+downloads that exact bundle, verifies its checksum/provenance, confirms the image exists in the
+configured registry, and deploys without `dotnet publish` or `az acr build`.
+Smoke checks also require a public release marker matching the expected commit and archive checksum, so a stale frontend
+deployment cannot satisfy acceptance merely by rendering the previous dashboard.
 
-concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+Frontend binaries/assets are identical across environments. A separate, public
+`deployment-config.json` contains only `ApiBaseUrl`, read from that environment's App Configuration
+after publish. It is excluded from build artifacts and served with `Cache-Control: no-store`.
+Production startup fails visibly if the file is missing, malformed or insecure; it never silently
+calls localhost. Authentication metadata is still loaded from the API. Local development continues
+using `appsettings.json`.
 
-jobs:
-  build-test:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-      - name: Setup .NET
-        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
-        with:
-          dotnet-version: '9.0.x'   # latest LTS
-      - name: Restore
-        run: dotnet restore
-      - name: Build
-        run: dotnet build --no-restore -c Release
-      - name: Test (unit + component)
-        run: dotnet test --no-build -c Release --collect:"XPlat Code Coverage"
-      - name: Validate Bicep
-        run: az bicep build --file ./infra/main.bicep
+Run production promotion from **main**, supplying the successful dev run ID:
+
+```bash
+gh workflow run cd-prod.yml --ref main -f dev-run-id=<successful-dev-run-id>
 ```
 
-### `e2e.yml`
+Published releases resolve a successful dev run at the tag's exact commit. GitHub environment
+branch/tag rules must explicitly permit the release tags if this trigger is used; the default
+protected-branch-only setup supports main dispatch and intentionally does not broaden tag access.
+Release events do not deploy untested release commits.
 
-```yaml
-name: e2e
-on:
-  pull_request:
-  schedule:
-    - cron: '0 6 * * *'   # nightly
+Artifacts expire after 90 days; preview/browser evidence after 7 days. Promote within that window.
+Preserve locked ACR digests for supported rollback releases. Expired/missing artifacts or images
+fail promotion; do not rebuild under an old release identifier. Roll back application code by
+promoting a retained successful run compatible with current schemas. Review infrastructure rollback
+separately; old Bicep is also previewed and cannot silently undo stateful changes.
 
-permissions:
-  contents: read
+## 3. Infrastructure review and drift
 
-concurrency:
-  group: e2e-${{ github.ref }}
-  cancel-in-progress: true
+PR previews run only for same-repository PRs and behind protected `preview-dev`/`preview-prod`
+environments. Never use `pull_request_target` to run proposed code with cloud permissions.
+Review the proposed workflow/scripts before approving those environments.
 
-jobs:
-  playwright:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-      - uses: actions/setup-node@3235b876344d2a9aa001b8d1453c930bba69e610 # v3.9.1
-        with:
-          node-version: 20
-      - name: Install Playwright
-        run: npx --yes playwright install --with-deps
-      - name: Run e2e
-        env:
-          BASE_URL: ${{ vars.PREVIEW_URL || 'http://localhost:5000' }}
-        run: npx playwright test
-      - name: Upload report
-        if: always()
-        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
-        with:
-          name: playwright-report
-          path: playwright-report
+Each release previews the exact source Bicep in incremental mode. The currently deployed API image
+is used for infrastructure planning/apply; the application step exclusively owns image updates.
+This also keeps scheduled drift reports from treating every intentional image release as drift.
+Existing CLI-created RBAC GUIDs are discovered and adopted; duplicate exact-scope assignments fail
+instead of being silently consolidated.
+
+Any Create/Modify requires `infra-dev` or `infra-prod` approval. NoChange skips apply. Immediately
+before apply, a fresh what-if must match the approved change signature, including changed property
+values. Deletes, ignored/unsupported changes, incomplete previews and permission failures stop
+deployment. Investigate provider expansion limits or noisy diffs rather than bypassing the gate.
+No Complete-mode deployment or automatic drift remediation is provided.
+
+Preview artifacts may contain infrastructure details and provider-returned sensitive values.
+They are **not** posted to PR comments or echoed as full payloads. Restrict repository Actions/artifact
+access and retain them briefly. Reviewer logs show only resource IDs/change types. What-if is not
+an absolute guarantee against a provider replacement; carefully review stateful-resource changes.
+
+Weekly drift uses the same protected preview environments, reports differences by failing the run,
+and uploads evidence even on failure. Configure GitHub Actions notifications for failed runs.
+Scheduled runs can wait for approval and do not promise unattended real-time drift detection.
+
+## 4. Environment and identity setup
+
+Run `scripts/setup-github.ps1 -Repo Naytron/afc-demo -ProdReviewers @("Naytron")` with PowerShell and
+repository-admin access; use `-WhatIf` first. The script fails rather than downgrading protection
+when the GitHub plan rejects reviewers. It creates:
+
+| Environment | Protection | OIDC subject |
+| --- | --- | --- |
+| `dev` | Main release workflow | `repo:Naytron/afc-demo:environment:dev` |
+| `prod` | Required reviewers, protected branch | `repo:Naytron/afc-demo:environment:prod` |
+| `infra-dev`, `infra-prod` | Required reviewers, protected branch | Matching `environment:infra-dev` / `environment:infra-prod` |
+| `preview-dev`, `preview-prod` | Required reviewers, reviewed PR/default-branch code | Matching `environment:preview-dev` / `environment:preview-prod` |
+
+Configure **each environment** with `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`,
+`AZURE_SUBSCRIPTION_ID`, `ACR_NAME`, `ACR_LOGIN_SERVER`, `ACR_RESOURCE_ID`, `RESOURCE_OWNER`,
+and `COST_CENTER`. Create matching federated credentials in Azure (GitHub issuer,
+`api://AzureADTokenExchange` audience). No cloud credentials belong in repository secrets.
+The workflows also check for required reviewers before protected writes, so an accidentally
+auto-created bare environment fails closed.
+
+Existing `afc-gh-dev`/`afc-gh-prod` identities remain the App Configuration data owners. Infrastructure
+identities need deployment/resource permissions on the environment RG, scoped role-assignment write
+access for declared roles, and nested-deployment/role permissions on the shared registry RG.
+Preview identities need provider reads and what-if validation permissions on both scopes. Azure
+what-if can require the same resource/deployment permissions as apply; **do not assume Reader is
+sufficient or advertise the identity as read-only**. Use dedicated identities and reviewed-environment
+approval to bound this authority; never expose it to unapproved PRs.
+
+Application release identities need ACR build/push for dev builds, registry read, Container App
+image-update access, App Configuration data access, Cosmos endpoint read and SWA deployment-token
+retrieval. Separate these from infrastructure privileges where feasible. Grant bootstrap permissions
+administratively, not from PR workflows; minimize scopes and avoid subscription-wide Owner.
+The existing RGs, shared ACR and GitHub identities are platform prerequisites, not recreated here.
+
+On a brand-new environment, bootstrap the API managed identity/registry pull role before its first
+private-image activation. The main template adopts and maintains that role thereafter. Initial
+provisioning is an approved platform operation, not a bypass around the release gate.
+
+## 5. Ownership boundaries
+
+| Surface | Owner |
+| --- | --- |
+| Azure hosting, monitoring, Cosmos schema/container, Key Vault and runtime access roles | Bicep |
+| Shared ACR resource and GitHub/OIDC identity bootstrap | Platform administrator |
+| API image revision, frontend archive, public deployment configuration | Application release |
+| Resource-derived API/Cosmos endpoints in App Configuration | Configuration script, refreshed on release |
+| Provider choice, season, authentication registration and feature flags | Operator; seeds preserve existing values |
+| Provider credentials and other secrets | Key Vault; never frontend, artifacts or ordinary config values |
+
+App Configuration seeding is idempotent: missing defaults are initialized, existing operator settings
+and feature flags are retained, and resource-derived endpoints are refreshed. Infrastructure roles
+are no longer created imperatively in application deployment steps.
+
+## 6. Regression commands
+
+```bash
+npm ci
+npm run test:delivery
+bash tests/scripts/configuration.test.sh
+bash tests/scripts/infrastructure.test.sh
+bash tests/scripts/smoke.test.sh
+dotnet build afc-demo.slnx --configuration Release
+dotnet test afc-demo.slnx --configuration Release --no-build
+npm run test:e2e
+npm run test:published
+az bicep build --file infra/main.bicep
+az bicep build-params --file infra/params.dev.bicepparam
+az bicep build-params --file infra/params.prod.bicepparam
+npx --yes markdownlint-cli2
 ```
 
-### `cd-dev.yml` (OIDC to Azure)
+Delivery tests cover the job graph, provenance/checksums/digests, approval protection, drift behavior,
+changed-preview rejection and adoption of existing RBAC GUIDs. Published browser tests exercise the
+actual Release WASM artifact with separate configuration, including fail-closed startup.
+Local tests do not prove Azure permissions, GitHub approval enforcement or provider what-if behavior;
+verify those through the first protected workflow run after setup.
 
-```yaml
-name: cd-dev
-on:
-  push:
-    branches: [main]
+## 7. Repository governance
 
-permissions:
-  contents: read
-  id-token: write        # required for OIDC federation
+Keep external actions pinned to full commit SHAs. Grant `id-token: write` only to cloud jobs;
+validation uses read-only repository permissions. Keep code-owner review, conversation resolution,
+no force pushes and no deletions on main. Required checks/reviews apply before human merge.
+Self-hosted runners, when introduced for private network access, must be restricted to trusted
+repositories/branches; use GitHub-hosted runners for ordinary validation.
 
-concurrency:
-  group: cd-dev
-  cancel-in-progress: false
-
-jobs:
-  deploy:
-    runs-on: ubuntu-latest
-    environment: dev
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-      - name: Azure login (OIDC)
-        uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5 # v2.x — pin to verified SHA
-        with:
-          client-id: ${{ secrets.AZURE_CLIENT_ID }}
-          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
-      - name: Provision (Bicep)
-        run: |
-          az deployment sub create \
-            --location eastus2 \
-            --template-file ./infra/main.bicep \
-            --parameters ./infra/params.dev.bicepparam
-      - name: Deploy web (Static Web Apps) & api (Container App)
-        run: ./scripts/deploy.sh dev
-```
-
-### `cd-prod.yml` (manual/approved)
-
-```yaml
-name: cd-prod
-on:
-  workflow_dispatch:
-  release:
-    types: [published]
-
-permissions:
-  contents: read
-  id-token: write
-
-concurrency:
-  group: cd-prod
-  cancel-in-progress: false
-
-jobs:
-  deploy:
-    runs-on: ubuntu-latest
-    environment: prod           # required reviewers enforce manual approval
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-      - name: Azure login (OIDC)
-        uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5 # v2.x — pin to verified SHA
-        with:
-          client-id: ${{ secrets.AZURE_CLIENT_ID }}
-          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
-      - name: Deploy to prod
-        run: ./scripts/deploy.sh prod
-```
-
-### `manual-test.yml` (manual test harness)
-
-```yaml
-name: manual-test
-on:
-  workflow_dispatch:
-    inputs:
-      environment:
-        description: Target environment
-        type: choice
-        options: [dev, prod]
-        default: dev
-      suite:
-        description: Test suite
-        type: choice
-        options: [smoke, e2e, api]
-        default: smoke
-
-permissions:
-  contents: read
-
-jobs:
-  run:
-    runs-on: ubuntu-latest
-    environment: ${{ inputs.environment }}
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-      - name: Run ${{ inputs.suite }} against ${{ inputs.environment }}
-        run: ./scripts/test.sh --suite ${{ inputs.suite }} --env ${{ inputs.environment }}
-```
-
----
-
-## 4. Deployment flow
-
-See [ARCHITECTURE.md](../ARCHITECTURE.md#5-cicd-flow): PR → CI → preview → e2e → merge → `dev` →
-manual approval → `prod`. Each stage from [DELIVERY_PLAN.md](../DELIVERY_PLAN.md) extends these
-workflows (e.g., Stage 4 adds Event Hubs infra, Stage 8 adds APIM) without breaking the baseline.
-
-## 5. Agentic GitHub features
-
-- **Copilot coding agent** for routine PRs (dependency bumps, small fixes, doc updates) with required
-  human review before merge.
-- **Transfer‑news editorial pattern (Stage 6):** the Transfer News agent may open a **draft PR / issue**
-  with proposed content for human approval, keeping generated content in the review workflow (see
-  [AGENTS.md](../AGENTS.md)).
-- **Dependabot** for actions + packages; **CodeQL** + secret scanning + push protection enabled.
-- Branch protection on `main`: required checks (`ci`, `e2e`, `codeql`), required reviews, linear
-  history.
-
-## 6. Runner group setup (summary)
-
-1. Create runner group `afc-runners` (org‑level), restrict to `afc-demo` and protected branches.
-2. Register self‑hosted runners in `afc-platform` (labels: `self-hosted`, `afc`, `linux`).
-3. Use GitHub‑hosted runners for build/test/e2e; self‑hosted only for network‑restricted deploy steps.
+Agent-generated transfer-news content remains draft/editorial-review work, not deployment approval.
+Dependabot, secret scanning, push protection and any future CodeQL workflow supplement these gates;
+do not claim a check is required until that workflow actually exists and has run.

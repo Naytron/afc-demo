@@ -1,4 +1,18 @@
 {
+  "routes": [
+    {
+      "route": "/release-version.json",
+      "headers": {
+        "Cache-Control": "no-store"
+      }
+    },
+    {
+      "route": "/deployment-config.json",
+      "headers": {
+        "Cache-Control": "no-store"
+      }
+    }
+  ],
   "navigationFallback": {
     "rewrite": "/index.html",
     "exclude": [
