@@ -74,7 +74,7 @@ jobs:
           npm run test:next:unit
       - name: Production standalone and development browser journeys
         run: |
-          NEXT_TEST_PRODUCTION=1 npx playwright test --config playwright.next.config.ts
+          APP_ENVIRONMENT=prod INDEXING_ENABLED=true NEXT_TEST_PRODUCTION=1 npx playwright test --config playwright.next.config.ts
           npm run test:next
       - name: Linux AMD64 container and runtime-neutral smoke
         run: npm run test:next:container

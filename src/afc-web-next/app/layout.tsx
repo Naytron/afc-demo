@@ -1,14 +1,13 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { Navigation } from "../components/interactive";
-import { indexingEnabled } from "../lib/metadata";
 import "../../afc-web/wwwroot/css/app.css";
 
 export const dynamic = "force-dynamic";
 export function generateMetadata(): Metadata {
   return { title: "AFC Trophy", description: "An independent Arsenal fan dashboard.",
     manifest: "/manifest.webmanifest", icons: { icon: "/icon.svg" },
-    robots: { index: indexingEnabled(), follow: indexingEnabled() } };
+    robots: { index: false, follow: false } };
 }
 export default function Layout({ children }: Readonly<{ children: React.ReactNode }>) {
   return <html lang="en"><body><Navigation /><a className="skip-link" href="#main-content">Skip to content</a>

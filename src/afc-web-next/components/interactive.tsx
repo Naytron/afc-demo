@@ -9,10 +9,11 @@ export function LocalTime({ value }: { value: string }) {
   const date = new Date(value);
   const minutes = local ? -date.getTimezoneOffset() : 0;
   const offset = `${minutes < 0 ? "-" : "+"}${String(Math.floor(Math.abs(minutes) / 60)).padStart(2, "0")}:${String(Math.abs(minutes) % 60).padStart(2, "0")}`;
-  const text = new Intl.DateTimeFormat("en-GB", {
+  const text = local ? new Intl.DateTimeFormat("en-GB", {
     weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit",
-    hour12: true, ...(local ? {} : { timeZone: "UTC" }),
-  }).format(date).replace(/\b(am|pm)\b/g, value => value.toUpperCase());
+    hour12: true,
+  }).format(date).replace(/\b(am|pm)\b/g, value => value.toUpperCase())
+    : date.toISOString().slice(0, 16).replace("T", " ");
   return <><time dateTime={value}>{text}</time> <span>· {local ? "your local time" : "UTC time"} (UTC{offset})</span></>;
 }
 

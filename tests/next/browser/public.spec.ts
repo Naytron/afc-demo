@@ -1,5 +1,7 @@
 import { expect, test } from "@playwright/test";
 
+const indexingEnabled = process.env.INDEXING_ENABLED === "true" && process.env.APP_ENVIRONMENT === "prod";
+
 async function control(request: import("@playwright/test").APIRequestContext, state: object) {
   await request.post("http://localhost:5185/control", { data: state });
 }
@@ -15,9 +17,31 @@ test("public football content is visible without JavaScript and has honest metad
   await expect(page.locator('meta[property="og:title"]')).toHaveAttribute("content", "Arsenal this season");
   await expect(page.locator('meta[name="robots"]')).toHaveAttribute("content", "noindex, nofollow");
   await expect(page.getByRole("button", { name: /sign in/i })).toHaveCount(0);
-  expect(await (await request.get("/robots.txt")).text()).toContain("Disallow: /");
+  expect(await (await request.get("/robots.txt")).text()).toContain(indexingEnabled ? "Allow: /" : "Disallow: /");
   expect(await (await request.get("/sitemap.xml")).text()).not.toContain("/fixtures/");
   await context.close();
+});
+test("unavailable account and authentication pages remain non-indexable after production opt-in", async ({ page }) => {
+  for (const path of ["/account", "/authentication/login"]) {
+    await page.goto(path);
+    await expect(page.locator('meta[name="robots"]')).toHaveAttribute("content", "noindex, nofollow");
+  }
+});
+test("provider football pages render indexing policy without JavaScript", async ({ browser, request }) => {
+  const context = await browser.newContext({ javaScriptEnabled: false });
+  try {
+    const page = await context.newPage();
+    for (const path of ["/api/home", "/api/competitions/PL", "/api/fixtures/arsenal-city"]) {
+      const body = await (await request.get(`http://localhost:5181${path}`)).json();
+      body.data = { ...body.data, isDemo: false, sourceLabel: "Controlled test provider fixture" };
+      await control(request, { path, status: 200, body: JSON.stringify(body) });
+      await page.goto(path === "/api/home" ? "/" : path.replace("/api", ""));
+      await expect(page.locator('meta[name="robots"]')).toHaveAttribute("content",
+        indexingEnabled ? "index, follow" : "noindex, nofollow");
+    }
+  } finally {
+    await context.close();
+  }
 });
 test("competition and match details remain usable without JavaScript", async ({ browser }) => {
   const context = await browser.newContext({ javaScriptEnabled: false });
@@ -130,6 +154,25 @@ test("visitor timezone enhancement retains the UTC kickoff", async ({ browser })
     await context.close();
   }
   expect(dates[0]).toBe(dates[1]);
+});
+test("kickoff hydration tolerates browser and server date-format differences", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+  await page.addInitScript(() => {
+    // Simulate browser ICU punctuation differing from Node's date formatter.
+    const getFormat = Object.getOwnPropertyDescriptor(Intl.DateTimeFormat.prototype, "format")!.get!;
+    Object.defineProperty(Intl.DateTimeFormat.prototype, "format", {
+      configurable: true,
+      get() {
+        const format = getFormat.call(this);
+        return (value?: Date | number) => format(value).replace(", ", " at ");
+      },
+    });
+  });
+  await page.goto("/");
+  await expect(page.getByLabel("Next Arsenal fixture")).toContainText("your local time");
+  expect(errors).toEqual([]);
 });
 test("keyboard skip and Back preserve the home list context", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 600 });
