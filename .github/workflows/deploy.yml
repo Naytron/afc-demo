@@ -62,8 +62,10 @@ jobs:
         run: |
           mkdir -p artifacts/preview
           image="$(node -p "JSON.parse(require('fs').readFileSync('artifacts/release/release.json')).image")"
-          bash scripts/preview-infrastructure.sh "$TARGET_ENV" "$image" artifacts/preview/what-if.json
-      - name: Retain private review evidence
+          plan="$RUNNER_TEMP/what-if.json"
+          bash scripts/preview-infrastructure.sh "$TARGET_ENV" "$image" "$plan"
+          cp "$plan.image" "$plan.signature" artifacts/preview/
+      - name: Retain preview fingerprint
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
         with:
           name: infrastructure-${{ inputs.environment }}

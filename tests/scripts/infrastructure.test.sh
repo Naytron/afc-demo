@@ -3,7 +3,7 @@ set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 temp_dir="$(mktemp -d)"
-trap 'rm -f "$temp_dir/az" "$temp_dir/sleep" "$temp_dir/calls" "$temp_dir/plan.json" "$temp_dir/plan.json.image" "$temp_dir/plan.json.parameters.json" "$temp_dir/plan.json.fresh" "$temp_dir/plan.json.fresh.image" "$temp_dir/plan.json.fresh.parameters.json"; rmdir "$temp_dir"' EXIT
+trap 'rm -f "$temp_dir/az" "$temp_dir/sleep" "$temp_dir/calls" "$temp_dir/plan.json" "$temp_dir/plan.json.image" "$temp_dir/plan.json.signature" "$temp_dir/plan.json.parameters.json" "$temp_dir/plan.json.compiled.json" "$temp_dir/plan.json.template.json" "$temp_dir/plan.json.compiled-parameters.json" "$temp_dir/plan.json.fresh" "$temp_dir/plan.json.fresh.image" "$temp_dir/plan.json.fresh.signature" "$temp_dir/plan.json.fresh.parameters.json" "$temp_dir/plan.json.fresh.compiled.json" "$temp_dir/plan.json.fresh.template.json" "$temp_dir/plan.json.fresh.compiled-parameters.json"; rmdir "$temp_dir"' EXIT
 export AZ_TEST_LOG="$temp_dir/calls"
 export ACR_RESOURCE_ID="/subscriptions/test/resourceGroups/platform/providers/Microsoft.ContainerRegistry/registries/registry"
 export RESOURCE_OWNER="test-owner" COST_CENTER="test-cost"
@@ -14,9 +14,11 @@ set -euo pipefail
 printf '%s\n' "$*" >> "$AZ_TEST_LOG"
 case "$*" in
   "containerapp list "*".image "*) echo "registry.azurecr.io/afc-api@sha256:existing" ;;
-  "containerapp list "*) echo "api-principal" ;;
+  "containerapp list "*) echo "${API_PRINCIPAL-api-principal}" ;;
   "identity show "*) echo "workflow-principal" ;;
   "account show "*) echo "test" ;;
+  "bicep version"*) echo "Bicep CLI version test" ;;
+  "bicep build-params "*) echo '{"templateJson":"{\"resources\":[{\"type\":\"Microsoft.Web/staticSites\"}]}","parametersJson":"{\"$schema\":\"https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#\",\"contentVersion\":\"1.0.0.0\",\"parameters\":{\"environment\":{\"value\":\"dev\"},\"owner\":{\"value\":\"default-owner\"}}}"}' ;;
   "containerapp show "*)
     printf '{"latest":"new","ready":"%s","image":"expected-image","mode":"Single","state":"Succeeded"}' "${API_READY:-new}" ;;
   "role assignment list "*)
@@ -36,11 +38,19 @@ export PATH="$temp_dir:$PATH"
 cd "$root"
 
 bash scripts/preview-infrastructure.sh dev registry.azurecr.io/afc-api@sha256:candidate "$temp_dir/plan.json"
+grep -q 'deployment group what-if .*--validation-level Provider ' "$AZ_TEST_LOG"
 test "$(cat "$temp_dir/plan.json.image")" = "registry.azurecr.io/afc-api@sha256:existing"
 jq -e '.apiConfigurationAssignmentName.value == "existing-role-guid" and
   .workflowConfigurationAssignmentName.value == "existing-role-guid" and
   .registryAssignmentName.value == "existing-role-guid"' "$temp_dir/plan.json.parameters.json" > /dev/null
+jq -e '.parameters.environment.value == "dev" and .parameters.owner.value == "test-owner" and
+  .parameters.apiPrincipalId.value == "api-principal" and
+  .parameters.registryAssignmentName.value == "existing-role-guid"' "$temp_dir/plan.json.compiled-parameters.json" > /dev/null
+rm "$temp_dir/plan.json" "$temp_dir/plan.json.template.json" "$temp_dir/plan.json.compiled-parameters.json"
 bash scripts/apply-infrastructure.sh dev "$temp_dir/plan.json"
+if grep -E 'deployment group (what-if|create).*\.bicepparam' "$AZ_TEST_LOG"; then
+  echo "Deployment mixed bicepparam and JSON parameter files." >&2; exit 1
+fi
 grep -q 'deployment group create .*--mode Incremental' "$AZ_TEST_LOG"
 
 : > "$AZ_TEST_LOG"
@@ -50,15 +60,34 @@ fi
 if grep -q 'deployment group create' "$AZ_TEST_LOG"; then
   echo "Changed plan reached deployment." >&2; exit 1
 fi
+: > "$AZ_TEST_LOG"
+if RESOURCE_OWNER=other-owner bash scripts/apply-infrastructure.sh dev "$temp_dir/plan.json"; then
+  echo "Changed parameters were applied without new approval." >&2; exit 1
+fi
+if grep -q 'deployment group create' "$AZ_TEST_LOG"; then
+  echo "Changed parameters reached deployment." >&2; exit 1
+fi
+printf 'invalid\n' > "$temp_dir/plan.json.signature"
+if bash scripts/apply-infrastructure.sh dev "$temp_dir/plan.json"; then
+  echo "Invalid preview signature was accepted." >&2; exit 1
+fi
 if PREVIEW_ERROR=true bash scripts/apply-infrastructure.sh dev "$temp_dir/plan.json"; then
   echo "Failed preview was accepted." >&2; exit 1
 fi
 if DUPLICATE_ROLES=true bash scripts/preview-infrastructure.sh dev candidate "$temp_dir/plan.json"; then
   echo "Duplicate RBAC assignments were silently adopted." >&2; exit 1
 fi
+if API_PRINCIPAL='' bash scripts/preview-infrastructure.sh dev candidate "$temp_dir/plan.json"; then
+  echo "Missing API identity was accepted." >&2; exit 1
+fi
 if bash scripts/preview-infrastructure.sh invalid candidate "$temp_dir/plan.json"; then
   echo "Invalid environment was accepted." >&2; exit 1
 fi
+if bash scripts/preview-infrastructure.sh dev candidate "$temp_dir/plan.json" Template; then
+  echo "Weak template-only validation was accepted." >&2; exit 1
+fi
+bash scripts/preview-infrastructure.sh dev candidate "$temp_dir/plan.json" ProviderNoRbac
+grep -q 'deployment group what-if .*--validation-level ProviderNoRbac ' "$AZ_TEST_LOG"
 bash scripts/wait-api.sh dev expected-image
 if API_READY=old bash scripts/wait-api.sh dev expected-image; then
   echo "Old active revision was accepted." >&2; exit 1

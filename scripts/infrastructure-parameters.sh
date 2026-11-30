@@ -18,6 +18,10 @@ fi
 registry_name="${ACR_RESOURCE_ID##*/}"
 api_principal="$(az containerapp list --resource-group "rg-afc-${environment}" \
   --query "[?name=='afc-api-${environment}'].identity.principalId | [0]" --output tsv)"
+if [ -z "$api_principal" ]; then
+  echo "Bootstrap the API managed identity before infrastructure preview." >&2
+  exit 1
+fi
 workflow_principal="$(az identity show --name "afc-gh-${environment}" --resource-group "rg-afc-${environment}" \
   --query principalId --output tsv)"
 test -n "$workflow_principal"
@@ -25,9 +29,9 @@ subscription_id="$(az account show --query id --output tsv)"
 store_id="/subscriptions/${subscription_id}/resourceGroups/rg-afc-${environment}/providers/Microsoft.AppConfiguration/configurationStores/afc-appconfig-${environment}"
 
 jq -n --arg owner "$RESOURCE_OWNER" --arg cost "$COST_CENTER" --arg image "$image" \
-  --arg registry "$ACR_RESOURCE_ID" --arg server "${registry_name}.azurecr.io" \
+  --arg registry "$ACR_RESOURCE_ID" --arg server "${registry_name}.azurecr.io" --arg principal "$api_principal" \
   '{owner:{value:$owner},costCenter:{value:$cost},containerImage:{value:$image},
-    acrResourceId:{value:$registry},acrLoginServer:{value:$server}}' > "$output"
+    acrResourceId:{value:$registry},acrLoginServer:{value:$server},apiPrincipalId:{value:$principal}}' > "$output"
 
 adopt_assignment() {
   local principal="$1" scope="$2" role="$3" parameter="$4"

@@ -14,6 +14,8 @@ const run = {
   head_sha: sha, status: "completed", conclusion: "success"
 };
 const resourceId = "/subscriptions/test/resourceGroups/dev/providers/Microsoft.Web/staticSites/web";
+const template = { resources: [{ type: "Microsoft.Web/staticSites" }] };
+const emptyTemplate = { resources: [] };
 
 test("only successful main-push dev runs can be promoted", () => {
   assert.doesNotThrow(() => validateRun(run, sha));
@@ -56,25 +58,52 @@ test("artifact verification checks exact source, immutable image and frontend by
 });
 
 test("what-if gates every create/modify and fails closed on destructive or incomplete results", () => {
-  assert.equal(analyzeWhatIf({ status: "Succeeded", changes: [] }).changed, false);
-  assert.equal(analyzeWhatIf({ status: "Succeeded", changes: [{ resourceId, changeType: "NoChange" }] }).changed, false);
+  assert.equal(analyzeWhatIf({ status: "Succeeded", changes: [] }, emptyTemplate).changed, false);
+  assert.equal(analyzeWhatIf({ status: "Succeeded", changes: [{ resourceId, changeType: "NoChange" }] }, template).changed, false);
   for (const changeType of ["Create", "Modify"]) {
-    assert.equal(analyzeWhatIf({ status: "Succeeded", changes: [{ resourceId, changeType }] }).changed, true);
+    assert.equal(analyzeWhatIf({ status: "Succeeded", changes: [{ resourceId, changeType }] }, template).changed, true);
   }
   for (const changeType of ["Delete", "Ignore", "Unsupported", "Deploy", "unknown"]) {
-    assert.throws(() => analyzeWhatIf({ status: "Succeeded", changes: [{ resourceId, changeType }] }));
+    assert.throws(() => analyzeWhatIf({ status: "Succeeded", changes: [{ resourceId, changeType }] }, template));
   }
   for (const result of [{}, { status: "Failed", changes: [] }, { status: "Succeeded" },
-    { status: "Succeeded", changes: [], error: { message: "Denied" } }]) {
-    assert.throws(() => analyzeWhatIf(result));
+    { status: "Succeeded", changes: [], error: { message: "Denied" } },
+    { status: "Succeeded", changes: [], diagnostics: [{ message: "truncated" }] },
+    { status: "Succeeded", changes: [], potentialChanges: [{ message: "unknown" }] }]) {
+    assert.throws(() => analyzeWhatIf(result, emptyTemplate));
   }
+});
+
+test("what-if permits only ignored types absent from fully enumerated templates", () => {
+  const ignored = "/subscriptions/test/resourceGroups/dev/providers/Microsoft.ManagedIdentity/userAssignedIdentities/other";
+  const result = { status: "Succeeded", changes: [
+    { resourceId, changeType: "NoChange" }, { resourceId: ignored, changeType: "Ignore" }
+  ] };
+  assert.equal(analyzeWhatIf(result, template).changed, false);
+  assert.throws(() => analyzeWhatIf(result, { resources: [...template.resources,
+    { type: "Microsoft.ManagedIdentity/userAssignedIdentities" }] }));
+  assert.throws(() => analyzeWhatIf({ status: "Succeeded", changes: [] }, template), /does not cover/);
+  assert.throws(() => analyzeWhatIf({ status: "Succeeded", changes: [...result.changes, result.changes[0]] }, template), /duplicate/);
+  for (const invalid of [
+    { resources: [{ type: "[parameters('resourceType')]" }] },
+    { resources: [{ type: "Microsoft.Web/staticSites", condition: false }] },
+    { resources: [{ type: "Microsoft.Web/staticSites", copy: {} }] },
+    { resources: [{ type: "Microsoft.Web/staticSites", resources: [] }] },
+    { resources: [{ type: "Microsoft.Resources/deployments", properties: { templateLink: {} } }] }
+  ]) assert.throws(() => analyzeWhatIf(result, invalid));
+  const nested = { resources: [{ type: "Microsoft.Resources/deployments", properties: { template } }] };
+  assert.equal(analyzeWhatIf(result, nested).changed, false);
 });
 
 test("approval signatures ignore ordering but detect changed properties", () => {
   const change = { resourceId, changeType: "Modify", delta: [{ path: "properties.sku", after: "Free", before: "Standard" }] };
-  const analyze = changes => analyzeWhatIf({ status: "Succeeded", changes });
+  const analyze = changes => analyzeWhatIf({ status: "Succeeded", changes }, template);
   assert.equal(analyze([change]).signature, analyze([{ delta: change.delta, changeType: "Modify", resourceId }]).signature);
   assert.notEqual(analyze([change]).signature, analyze([{ ...change, delta: [{ path: "properties.sku", after: "Premium" }] }]).signature);
+  assert.notEqual(analyze([change]).signature,
+    analyzeWhatIf({ status: "Succeeded", changes: [change] }, { ...template, metadata: { version: 2 } }).signature);
+  assert.notEqual(analyze([change]).signature,
+    analyzeWhatIf({ status: "Succeeded", changes: [change] }, template, { owner: "changed" }).signature);
 });
 
 test("environments cannot silently downgrade to no approval", () => {
@@ -141,8 +170,12 @@ test("infrastructure requires approval and fresh what-if, failed or cancelled pr
   assert.match(deploy.jobs.application.if, /needs.infrastructure.result == 'success'/);
   assert.doesNotMatch(deploy.jobs.application.if, /cancelled|failure/);
   const apply = readFileSync(new URL("../../scripts/apply-infrastructure.sh", import.meta.url), "utf8");
-  assert.ok(apply.indexOf('what-if "${approved}.fresh" "$approved"') < apply.indexOf("az deployment group create"));
+  assert.ok(apply.indexOf('compare-what-if "${approved}.fresh.signature" "${approved}.signature"') < apply.indexOf("az deployment group create"));
   assert.match(apply, /--mode Incremental/);
+  const upload = deploy.jobs.preview.steps.find(step => step.uses?.startsWith("actions/upload-artifact@"));
+  assert.equal(upload.with.path, "artifacts/preview");
+  assert.match(commands(deploy.jobs.preview), /cp "\$plan.image" "\$plan.signature" artifacts\/preview\//);
+  assert.doesNotMatch(commands(deploy.jobs.preview), /what-if\.json artifacts\/preview/);
 });
 
 test("PR previews are protected, fork-excluded and drift never auto-applies", () => {
@@ -150,7 +183,9 @@ test("PR previews are protected, fork-excluded and drift never auto-applies", ()
   assert.match(preview.jobs.preview.if, /head.repo.fork == false/);
   assert.equal(preview.jobs.preview.environment, "preview-${{ matrix.environment }}");
   assert.match(commands(preview.jobs.preview), /delivery.mjs reviewers/);
+  assert.match(commands(preview.jobs.preview), /what-if.json" ProviderNoRbac/);
   assert.doesNotMatch(commands(preview.jobs.preview), /deployment group create|apply-infrastructure/);
+  assert.ok(!preview.jobs.preview.steps.some(step => step.uses?.startsWith("actions/upload-artifact@")));
   assert.ok(preview.on.schedule.length > 0);
   assert.equal(preview.on.pull_request_target, undefined);
   assert.ok(preview.jobs.preview.steps.some(step =>

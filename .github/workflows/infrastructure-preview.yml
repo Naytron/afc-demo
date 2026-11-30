@@ -54,17 +54,9 @@ jobs:
           RESOURCE_OWNER: ${{ vars.RESOURCE_OWNER }}
           COST_CENTER: ${{ vars.COST_CENTER }}
         run: |
-          mkdir -p artifacts/preview
-          bash scripts/preview-infrastructure.sh "$TARGET_ENV" "$ACR_LOGIN_SERVER/afc-api:bootstrap" artifacts/preview/what-if.json
+          bash scripts/preview-infrastructure.sh "$TARGET_ENV" "$ACR_LOGIN_SERVER/afc-api:bootstrap" "$RUNNER_TEMP/what-if.json" ProviderNoRbac
       - name: Flag scheduled drift
         if: github.event_name == 'schedule' && steps.preview.outputs.changed == 'true'
         run: |
-          echo "Infrastructure drift detected. Review private what-if evidence; no changes were applied." >&2
+          echo "Infrastructure drift detected. Reproduce the preview locally; no changes were applied." >&2
           exit 1
-      - name: Retain private preview evidence
-        if: always()
-        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
-        with:
-          name: preview-${{ matrix.environment }}
-          path: artifacts/preview
-          retention-days: 7

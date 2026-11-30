@@ -39,21 +39,71 @@ function canonical(value) {
   return value;
 }
 
-export function analyzeWhatIf(result) {
-  if (result.status !== "Succeeded" || !Array.isArray(result.changes) || result.error) {
-    throw new Error("Infrastructure preview failed or was incomplete.");
+function resourceType(resourceId) {
+  if (typeof resourceId !== "string" || !resourceId.startsWith("/subscriptions/")) {
+    throw new Error("What-if returned an invalid resource ID.");
   }
-  for (const change of result.changes) {
-    if (typeof change.resourceId !== "string" || !change.resourceId.startsWith("/subscriptions/") ||
-        !["Create", "Modify", "NoChange"].includes(change.changeType)) {
-      throw new Error("Destructive, ignored or unsupported infrastructure changes require manual investigation.");
+  const parts = resourceId.split("/");
+  const provider = parts.findLastIndex(part => part.toLowerCase() === "providers");
+  const path = parts.slice(provider + 1);
+  if (provider < 0 || path.length < 3 || path.length % 2 !== 1 || path.some(part => !part)) {
+    throw new Error("What-if returned an unsupported resource ID.");
+  }
+  return [path[0], ...path.filter((_, index) => index > 0 && index % 2 === 1)].join("/").toLowerCase();
+}
+
+function declaredResources(template, counts = new Map()) {
+  if (!template || !Array.isArray(template.resources)) {
+    throw new Error("Infrastructure template resources cannot be enumerated.");
+  }
+  for (const resource of template.resources) {
+    if (typeof resource.type !== "string" || !/^[a-z0-9.]+(?:\/[a-z0-9.]+)+$/i.test(resource.type) ||
+        resource.copy || resource.condition !== undefined || resource.resources) {
+      throw new Error("Dynamic or nested resource declarations require manual investigation.");
+    }
+    const type = resource.type.toLowerCase();
+    if (type === "microsoft.resources/deployments") {
+      if (!resource.properties?.template || resource.properties.templateLink) {
+        throw new Error("Linked or dynamic deployment templates require manual investigation.");
+      }
+      declaredResources(resource.properties.template, counts);
+    } else {
+      counts.set(type, (counts.get(type) ?? 0) + 1);
     }
   }
-  const changes = result.changes.filter(change => change.changeType !== "NoChange")
+  return counts;
+}
+
+export function analyzeWhatIf(result, template, parameters = {}) {
+  if (result.status !== "Succeeded" || !Array.isArray(result.changes) || result.error ||
+      (result.diagnostics && Object.keys(result.diagnostics).length) ||
+      (result.potentialChanges && Object.keys(result.potentialChanges).length)) {
+    throw new Error("Infrastructure preview failed or was incomplete.");
+  }
+  const expected = declaredResources(template);
+  const seen = new Map();
+  const ids = new Set();
+  for (const change of result.changes) {
+    const type = resourceType(change.resourceId);
+    const id = change.resourceId.toLowerCase();
+    if (ids.has(id)) throw new Error("Infrastructure preview contains duplicate resource IDs.");
+    ids.add(id);
+    if (change.changeType === "Ignore" && !expected.has(type)) continue;
+    if (!["Create", "Modify", "NoChange"].includes(change.changeType) || !expected.has(type)) {
+      throw new Error("Destructive, ignored or unsupported infrastructure changes require manual investigation.");
+    }
+    seen.set(type, (seen.get(type) ?? 0) + 1);
+  }
+  for (const [type, count] of expected) {
+    if (seen.get(type) !== count) {
+      throw new Error(`Infrastructure preview does not cover every declared resource of type ${type}.`);
+    }
+  }
+  const changes = result.changes.filter(change => change.changeType !== "NoChange" && change.changeType !== "Ignore")
     .sort((a, b) => a.resourceId.localeCompare(b.resourceId));
   return {
     changed: changes.length > 0,
-    signature: hash(JSON.stringify(canonical(changes))),
+    signature: hash(JSON.stringify(canonical({ template, parameters, changes }))),
     summary: changes.map(change => `${change.changeType}: ${change.resourceId}`).join("\n") || "No infrastructure changes."
   };
 }
@@ -98,13 +148,19 @@ function main([command, ...args]) {
       requireReviewers(readJson(args[0]));
       break;
     case "what-if": {
-      const plan = analyzeWhatIf(readJson(args[0]));
-      if (args[1] && plan.signature !== analyzeWhatIf(readJson(args[1])).signature) {
-        throw new Error("Infrastructure changed since approval. Generate and review a new preview.");
-      }
-      console.log(plan.summary);
+      const plan = analyzeWhatIf(readJson(args[0]), readJson(args[1]), readJson(args[2]));
+      writeFileSync(args[3], `${plan.signature}\n`);
+      console.log(`${plan.summary}\nPreview fingerprint: ${plan.signature}`);
       if (process.env.GITHUB_OUTPUT) {
         writeFileSync(process.env.GITHUB_OUTPUT, `changed=${plan.changed}\n`, { flag: "a" });
+      }
+      break;
+    }
+    case "compare-what-if": {
+      const current = readFileSync(args[0], "utf8").trim();
+      const approved = readFileSync(args[1], "utf8").trim();
+      if (!digestPattern.test(current) || !digestPattern.test(approved) || current !== approved) {
+        throw new Error("Infrastructure changed since approval. Generate and review a new preview.");
       }
       break;
     }

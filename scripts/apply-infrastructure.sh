@@ -9,8 +9,7 @@ case "$environment" in
 esac
 
 bash scripts/preview-infrastructure.sh "$environment" "$(cat "${approved}.image")" "${approved}.fresh"
-node scripts/delivery.mjs what-if "${approved}.fresh" "$approved"
+node scripts/delivery.mjs compare-what-if "${approved}.fresh.signature" "${approved}.signature"
 az deployment group create --resource-group "rg-afc-${environment}" \
-  --template-file infra/main.bicep --parameters "infra/params.${environment}.bicepparam" \
-  --parameters "@${approved}.fresh.parameters.json" \
+  --template-file "${approved}.fresh.template.json" --parameters "@${approved}.fresh.compiled-parameters.json" \
   --mode Incremental --output none

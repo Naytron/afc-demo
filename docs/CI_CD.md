@@ -77,22 +77,59 @@ Each release previews the exact source Bicep in incremental mode. The currently 
 is used for infrastructure planning/apply; the application step exclusively owns image updates.
 This also keeps scheduled drift reports from treating every intentional image release as drift.
 Existing CLI-created RBAC GUIDs are discovered and adopted; duplicate exact-scope assignments fail
-instead of being silently consolidated.
+instead of being silently consolidated. The existing API identity is resolved before what-if so
+role-assignment names are known during planning; a missing identity fails until bootstrap.
 
 Any Create/Modify requires `infra-dev` or `infra-prod` approval. NoChange skips apply. Immediately
-before apply, a fresh what-if must match the approved change signature, including changed property
-values. Deletes, ignored/unsupported changes, incomplete previews and permission failures stop
-deployment. Investigate provider expansion limits or noisy diffs rather than bypassing the gate.
+before apply, a fresh what-if must match the approved change fingerprint, including changed property
+values, compiled template and effective parameters. Deletes, unsupported changes, incomplete previews
+and permission failures stop deployment. An `Ignore` is allowed only for a resource type absent from all
+statically enumerated inline templates; every declared resource must appear as Create, Modify or
+NoChange. Linked templates, dynamic types, conditional resources and resource loops fail closed.
+Investigate provider expansion limits or noisy diffs rather than bypassing the gate.
 No Complete-mode deployment or automatic drift remediation is provided.
 
-Preview artifacts may contain infrastructure details and provider-returned sensitive values.
-They are **not** posted to PR comments or echoed as full payloads. Restrict repository Actions/artifact
-access and retain them briefly. Reviewer logs show only resource IDs/change types. What-if is not
-an absolute guarantee against a provider replacement; carefully review stateful-resource changes.
+The repository is public: never upload raw what-if results, parameters or compiled templates as Actions
+artifacts. Release previews publish only the current image reference and fingerprint; logs show resource
+IDs/change types and the fingerprint. A fingerprint is not encryption and can reveal guessable inputs;
+never put secrets in template parameters. Reviewers must reproduce the preview locally with authorized
+Azure access and inspect the raw output privately before approving. What-if is not an absolute guarantee
+against a provider replacement; carefully review stateful-resource changes.
 
 Weekly drift uses the same protected preview environments, reports differences by failing the run,
-and uploads evidence even on failure. Configure GitHub Actions notifications for failed runs.
+and does not upload raw evidence. Configure GitHub Actions notifications for failed runs.
 Scheduled runs can wait for approval and do not promise unattended real-time drift detection.
+
+### Reviewing a release preview
+
+Before approving `infra-dev` or `infra-prod`, use an isolated checkout of the exact source SHA from
+the release run. Authenticate `gh` and Azure CLI with authorized accounts, then set `TARGET_ENV`
+(`dev` or `prod`) and `RUN_ID` to the release workflow run. These commands create private local files;
+do not paste their contents into GitHub:
+
+Use the Bicep CLI version printed in the release preview log, because compiler versions can change
+the compiled template and therefore its fingerprint.
+
+```bash
+export TARGET_ENV=dev RUN_ID=123456 # Replace with the release run ID.
+export AZURE_SUBSCRIPTION_ID="$(gh variable get AZURE_SUBSCRIPTION_ID --env "$TARGET_ENV")"
+export ACR_RESOURCE_ID="$(gh variable get ACR_RESOURCE_ID --env "$TARGET_ENV")"
+export RESOURCE_OWNER="$(gh variable get RESOURCE_OWNER --env "$TARGET_ENV")"
+export COST_CENTER="$(gh variable get COST_CENTER --env "$TARGET_ENV")"
+az() { command az "$@" --subscription "$AZURE_SUBSCRIPTION_ID"; }
+export -f az
+review_dir="$(mktemp -d)"
+gh run download "$RUN_ID" --name "infrastructure-$TARGET_ENV" --dir "$review_dir"
+bash scripts/preview-infrastructure.sh "$TARGET_ENV" "$(cat "$review_dir/what-if.json.image")" "$review_dir/local.json"
+cmp "$review_dir/local.json.signature" "$review_dir/what-if.json.signature"
+```
+
+Inspect `local.json`, `local.json.template.json`, and `local.json.compiled-parameters.json` privately,
+especially stateful resources and role assignments. Approve only if `cmp` succeeds and the changes
+are acceptable; otherwise obtain a new preview. The apply job independently repeats the fingerprint
+check and fails if anything changes after approval. Remove the local review directory securely when done.
+For PR/drift previews, use the same source and environment variables and `ProviderNoRbac` as the fourth
+script argument; compare the printed fingerprint with the run log. These preview jobs have no artifact.
 
 ## 4. Environment and identity setup
 
@@ -100,17 +137,21 @@ Run `scripts/setup-github.ps1 -Repo Naytron/afc-demo -ProdReviewers @("Naytron")
 repository-admin access; use `-WhatIf` first. The script fails rather than downgrading protection
 when the GitHub plan rejects reviewers. It creates:
 
-| Environment | Protection | OIDC subject |
+| Environment | Protection | OIDC subject suffix |
 | --- | --- | --- |
-| `dev` | Main release workflow | `repo:Naytron/afc-demo:environment:dev` |
-| `prod` | Required reviewers, protected branch | `repo:Naytron/afc-demo:environment:prod` |
-| `infra-dev`, `infra-prod` | Required reviewers, protected branch | Matching `environment:infra-dev` / `environment:infra-prod` |
-| `preview-dev`, `preview-prod` | Required reviewers, reviewed PR/default-branch code | Matching `environment:preview-dev` / `environment:preview-prod` |
+| `dev` | Main release workflow | `:environment:dev` |
+| `prod` | Required reviewers, protected branch | `:environment:prod` |
+| `infra-dev`, `infra-prod` | Required reviewers, protected branch | Matching `:environment:infra-dev` / `:environment:infra-prod` |
+| `preview-dev`, `preview-prod` | Required reviewers, reviewed PR/default-branch code | Matching `:environment:preview-dev` / `:environment:preview-prod` |
 
 Configure **each environment** with `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`,
 `AZURE_SUBSCRIPTION_ID`, `ACR_NAME`, `ACR_LOGIN_SERVER`, `ACR_RESOURCE_ID`, `RESOURCE_OWNER`,
 and `COST_CENTER`. Create matching federated credentials in Azure (GitHub issuer,
 `api://AzureADTokenExchange` audience). No cloud credentials belong in repository secrets.
+Check the repository's actual OIDC subject configuration before creating credentials:
+`gh api repos/Naytron/afc-demo/actions/oidc/customization/sub`. This repository currently uses
+immutable owner/repository IDs in its prefix; append the appropriate suffix above to the returned
+`sub_claim_prefix`, not the legacy `repo:Naytron/afc-demo` prefix.
 The workflows also check for required reviewers before protected writes, so an accidentally
 auto-created bare environment fails closed.
 
@@ -118,9 +159,11 @@ Existing `afc-gh-dev`/`afc-gh-prod` identities remain the App Configuration data
 identities need deployment/resource permissions on the environment RG, scoped role-assignment write
 access for declared roles, and nested-deployment/role permissions on the shared registry RG.
 Preview identities need provider reads and what-if validation permissions on both scopes. Azure
-what-if can require the same resource/deployment permissions as apply; **do not assume Reader is
-sufficient or advertise the identity as read-only**. Use dedicated identities and reviewed-environment
-approval to bound this authority; never expose it to unapproved PRs.
+PR/drift previews use `ProviderNoRbac`, which performs provider validation while checking resource
+read rather than full deployment permissions. What-if also needs deployment-operation permissions;
+verify those independently and do not assume Reader alone is sufficient. Release previews and
+rechecks use full `Provider` validation and require deployment permissions. Use dedicated identities
+and reviewed-environment approval; never expose privileged credentials to unapproved PRs.
 
 Application release identities need ACR build/push for dev builds, registry read, Container App
 image-update access, App Configuration data access, Cosmos endpoint read and SWA deployment-token

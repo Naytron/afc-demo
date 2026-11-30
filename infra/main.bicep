@@ -12,6 +12,8 @@ param costCenter string
 param acrLoginServer string
 param containerImage string
 param acrResourceId string
+@description('Principal ID of the bootstrapped API identity, resolved before the infrastructure preview.')
+param apiPrincipalId string = ''
 param apiConfigurationAssignmentName string = guid(resourceGroup().id, 'afc-api-${environment}', 'configuration-reader')
 param workflowConfigurationAssignmentName string = guid(resourceGroup().id, 'afc-gh-${environment}', 'configuration-owner')
 param registryAssignmentName string = guid(acrResourceId, resourceGroup().id, 'afc-api-${environment}', 'AcrPull')
@@ -163,7 +165,7 @@ module accounts 'accounts.bicep' = {
     environment: environment
     location: location
     tags: tags
-    apiPrincipalId: api.identity.principalId
+    apiPrincipalId: apiPrincipalId
   }
 }
 
@@ -172,7 +174,7 @@ resource apiConfigurationReader 'Microsoft.Authorization/roleAssignments@2022-04
   scope: appConfiguration
   properties: {
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '516239f1-63e1-4d78-a4de-a74fb236a071')
-    principalId: api.identity.principalId
+    principalId: apiPrincipalId
     principalType: 'ServicePrincipal'
   }
 }
@@ -192,7 +194,7 @@ module registryAccess 'registry-access.bicep' = {
   scope: resourceGroup(split(acrResourceId, '/')[2], split(acrResourceId, '/')[4])
   params: {
     registryName: split(acrResourceId, '/')[8]
-    apiPrincipalId: api.identity.principalId
+    apiPrincipalId: apiPrincipalId
     assignmentName: registryAssignmentName
   }
 }
