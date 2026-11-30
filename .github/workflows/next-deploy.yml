@@ -1,0 +1,275 @@
+name: Next.js dev rollout
+
+on:
+  workflow_dispatch:
+    inputs:
+      source-run:
+        description: Successful main-branch next-release run with a next-candidate artifact
+        required: true
+        type: string
+      phase:
+        description: Run identity, then access, then web in separate reviewed invocations
+        required: true
+        type: choice
+        options: [identity, access, web]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: cd-dev
+  cancel-in-progress: false
+
+jobs:
+  provenance:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: dev
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
+      registry: ${{ steps.source.outputs.registry }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@3235b876344d2a9aa001b8d1453c930bba69e610 # v3.9.1
+        with:
+          node-version: 24
+      - name: Validate exact successful source run
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.source-run }}
+          REGISTRY: ${{ vars.ACR_LOGIN_SERVER }}
+          PHASE: ${{ inputs.phase }}
+          NEXT_DEV_ENABLED: ${{ vars.NEXT_DEV_ENABLED }}
+        run: |
+          set -euo pipefail
+          if [ "$PHASE" = web ] && [ "$NEXT_DEV_ENABLED" != true ]; then
+            echo "Set repository variable NEXT_DEV_ENABLED=true to transfer dev API deployment ownership before web rollout." >&2
+            exit 1
+          fi
+          [[ "$SOURCE_RUN" =~ ^[1-9][0-9]*$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" > "$RUNNER_TEMP/source-run.json"
+          sha="$(jq -r .head_sha "$RUNNER_TEMP/source-run.json")"
+          node scripts/delivery.mjs verify-next-run "$RUNNER_TEMP/source-run.json" "$sha" "$SOURCE_RUN"
+          git merge-base --is-ancestor "$sha" origin/main
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          [[ "$REGISTRY" =~ ^[a-z0-9]+\.azurecr\.io$ ]]
+          echo "registry=$REGISTRY" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ steps.source.outputs.sha }}
+          fetch-depth: 0
+      - name: Verify candidate and immutable version tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.source-run }}
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+          REGISTRY: ${{ steps.source.outputs.registry }}
+        run: |
+          bash scripts/get-next-candidate.sh "$SOURCE_RUN" "$SOURCE_SHA" "$REGISTRY" "$RUNNER_TEMP/candidate"
+          node scripts/record-next-deployment.mjs check-tag "$SOURCE_SHA"
+
+  preview:
+    needs: provenance
+    runs-on: ubuntu-latest
+    environment: infra-dev
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ needs.provenance.outputs.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-node@3235b876344d2a9aa001b8d1453c930bba69e610 # v3.9.1
+        with:
+          node-version: 24
+      - name: Require protected infrastructure review and verified source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.source-run }}
+          SOURCE_SHA: ${{ needs.provenance.outputs.sha }}
+          REGISTRY: ${{ needs.provenance.outputs.registry }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/environments/infra-dev" > "$RUNNER_TEMP/environment.json"
+          node scripts/delivery.mjs reviewers "$RUNNER_TEMP/environment.json"
+          bash scripts/get-next-candidate.sh "$SOURCE_RUN" "$SOURCE_SHA" "$REGISTRY" "$RUNNER_TEMP/candidate"
+      - uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5 # v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Preview the selected phase privately
+        env:
+          PHASE: ${{ inputs.phase }}
+          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          ACR_RESOURCE_ID: ${{ vars.ACR_RESOURCE_ID }}
+          RESOURCE_OWNER: ${{ vars.RESOURCE_OWNER }}
+          COST_CENTER: ${{ vars.COST_CENTER }}
+          ALERT_ACTION_GROUP_ID: ${{ vars.ALERT_ACTION_GROUP_ID }}
+        run: |
+          export NEXT_WEB_IMAGE="$(jq -r .webImage "$RUNNER_TEMP/candidate/release.json")"
+          bash scripts/preview-next-infrastructure.sh dev "$PHASE" "$RUNNER_TEMP/next-plan"
+      - name: Retain only the approval fingerprint, never raw plans
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
+        with:
+          name: next-infrastructure-fingerprint
+          path: ${{ runner.temp }}/next-plan.signature
+          retention-days: 7
+          if-no-files-found: error
+
+  infrastructure:
+    needs: [provenance, preview]
+    runs-on: ubuntu-latest
+    environment: infra-dev
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ needs.provenance.outputs.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-node@3235b876344d2a9aa001b8d1453c930bba69e610 # v3.9.1
+        with:
+          node-version: 24
+      - name: Require approval and retrieve its fingerprint
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.source-run }}
+          SOURCE_SHA: ${{ needs.provenance.outputs.sha }}
+          REGISTRY: ${{ needs.provenance.outputs.registry }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/environments/infra-dev" > "$RUNNER_TEMP/environment.json"
+          node scripts/delivery.mjs reviewers "$RUNNER_TEMP/environment.json"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --name next-infrastructure-fingerprint --dir "$RUNNER_TEMP/approved"
+          bash scripts/get-next-candidate.sh "$SOURCE_RUN" "$SOURCE_SHA" "$REGISTRY" "$RUNNER_TEMP/candidate"
+      - uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5 # v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Reproduce the approved changes and apply incremental Bicep
+        env:
+          PHASE: ${{ inputs.phase }}
+          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          ACR_RESOURCE_ID: ${{ vars.ACR_RESOURCE_ID }}
+          RESOURCE_OWNER: ${{ vars.RESOURCE_OWNER }}
+          COST_CENTER: ${{ vars.COST_CENTER }}
+          ALERT_ACTION_GROUP_ID: ${{ vars.ALERT_ACTION_GROUP_ID }}
+        run: |
+          export NEXT_WEB_IMAGE="$(jq -r .webImage "$RUNNER_TEMP/candidate/release.json")"
+          bash scripts/apply-next-infrastructure.sh dev "$PHASE" "$RUNNER_TEMP/approved/next-plan.signature"
+
+  application:
+    needs: [provenance, infrastructure]
+    if: inputs.phase == 'web'
+    runs-on: ubuntu-latest
+    environment: dev
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    outputs:
+      site: ${{ steps.urls.outputs.site }}
+      api: ${{ steps.urls.outputs.api }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ needs.provenance.outputs.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-node@3235b876344d2a9aa001b8d1453c930bba69e610 # v3.9.1
+        with:
+          node-version: 24
+      - name: Verify both immutable images again before application writes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.source-run }}
+          SOURCE_SHA: ${{ needs.provenance.outputs.sha }}
+          REGISTRY: ${{ needs.provenance.outputs.registry }}
+        run: bash scripts/get-next-candidate.sh "$SOURCE_RUN" "$SOURCE_SHA" "$REGISTRY" "$RUNNER_TEMP/candidate"
+      - uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5 # v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Activate exact images and verify running revisions
+        id: urls
+        env:
+          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          ACR_NAME: ${{ vars.ACR_NAME }}
+        run: |
+          set -euo pipefail
+          az() { command az "$@" --subscription "$AZURE_SUBSCRIPTION_ID"; }
+          export -f az
+          for pair in api:apiImage web-next:webImage; do
+            component="${pair%%:*}"
+            image="$(jq -r ".${pair#*:}" "$RUNNER_TEMP/candidate/release.json")"
+            az acr repository show --name "$ACR_NAME" --image "${image#*/}" --output none
+            az containerapp update --resource-group rg-afc-dev --name "afc-$component-dev" --image "$image" --output none
+            bash scripts/wait-api.sh dev "$image" "$component"
+          done
+          for pair in site:web-next api:api; do
+            fqdn="$(az containerapp show --resource-group rg-afc-dev --name "afc-${pair#*:}-dev" \
+              --query properties.configuration.ingress.fqdn --output tsv)"
+            [[ "$fqdn" =~ ^[a-z0-9.-]+\.azurecontainerapps\.io$ ]]
+            echo "${pair%%:*}=https://$fqdn" >> "$GITHUB_OUTPUT"
+          done
+      - name: Verify SSR, revision, version and browser journeys
+        env:
+          BASE_URL: ${{ steps.urls.outputs.site }}
+          API_URL: ${{ steps.urls.outputs.api }}
+          EXPECTED_COMMIT: ${{ needs.provenance.outputs.sha }}
+        run: |
+          node scripts/smoke-next.mjs "$BASE_URL" "$API_URL" "$EXPECTED_COMMIT"
+          npm ci --ignore-scripts
+          npx playwright install --with-deps chromium
+          npm run test:next:deployed
+      - name: Retain the dev-accepted two-image bundle
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
+        with:
+          name: next-accepted-dev
+          path: ${{ runner.temp }}/candidate/release.json
+          retention-days: 90
+          if-no-files-found: error
+      - name: Retain browser failure evidence
+        if: failure()
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
+        with:
+          name: next-deployed-browser
+          path: test-results/next-deployed
+          retention-days: 7
+
+  history:
+    needs: [provenance, application]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+      deployments: write
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ needs.provenance.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@3235b876344d2a9aa001b8d1453c930bba69e610 # v3.9.1
+        with:
+          node-version: 24
+      - name: Record acceptance without publishing a production-triggering GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ needs.provenance.outputs.sha }}
+          SOURCE_RUN: ${{ inputs.source-run }}
+          ACR_LOGIN_SERVER: ${{ needs.provenance.outputs.registry }}
+          SITE: ${{ needs.application.outputs.site }}
+          API: ${{ needs.application.outputs.api }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --name next-accepted-dev --dir "$RUNNER_TEMP/accepted"
+          node scripts/record-next-deployment.mjs record "$RUNNER_TEMP/accepted/release.json" "$SITE" "$API"

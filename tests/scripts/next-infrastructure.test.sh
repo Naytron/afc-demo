@@ -2,7 +2,7 @@
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 temp_dir="$(mktemp -d)"
-trap 'rm -f "$temp_dir/az" "$temp_dir/calls" "$temp_dir/parameters.json"; rmdir "$temp_dir"' EXIT
+trap 'rm -f "$temp_dir/az" "$temp_dir/calls" "$temp_dir/parameters.json" "$temp_dir/plan" "$temp_dir/plan.signature" "$temp_dir/plan.parameters.json" "$temp_dir/plan.template.json" "$temp_dir/plan.summary" "$temp_dir/plan.signature.fresh" "$temp_dir/plan.signature.fresh.signature" "$temp_dir/plan.signature.fresh.parameters.json" "$temp_dir/plan.signature.fresh.template.json" "$temp_dir/plan.signature.fresh.summary"; rmdir "$temp_dir"' EXIT
 export AZ_TEST_LOG="$temp_dir/calls"
 export AZURE_SUBSCRIPTION_ID="test" RESOURCE_OWNER="test-owner" COST_CENTER="test-cost"
 export ACR_RESOURCE_ID="/subscriptions/test/resourceGroups/platform/providers/Microsoft.ContainerRegistry/registries/registry"
@@ -18,6 +18,11 @@ case "$*" in
   "role assignment list "*) echo "${ROLE_NAMES:-[]}" ;;
   "containerapp list "*) echo "${CURRENT_IMAGE:-}" ;;
   "containerapp show "*) echo 'afc-api-dev.example.eastus2.azurecontainerapps.io' ;;
+  "bicep build "*) echo '{"resources":[{"type":"Microsoft.ManagedIdentity/userAssignedIdentities"}]}' ;;
+  "deployment group what-if "*)
+    if [ "${PREVIEW_ERROR:-false}" = true ]; then exit 1; fi
+    printf '{"status":"Succeeded","changes":[{"resourceId":"/subscriptions/test/resourceGroups/dev/providers/Microsoft.ManagedIdentity/userAssignedIdentities/frontend","changeType":"Create","after":{"tags":{"owner":"%s"}}}]}' "${PLAN_OWNER:-test-owner}" ;;
+  "deployment group create "*) ;;
   *) echo "Unexpected Azure command: $*" >&2; exit 1 ;;
 esac
 MOCK
@@ -57,4 +62,24 @@ fi
 if grep -Ev -- '--subscription test' "$AZ_TEST_LOG"; then
   echo "Azure read omitted the explicit subscription." >&2; exit 1
 fi
-echo "Next.js identity bootstrap, registry adoption and image preservation passed (mocked Azure only)."
+bash scripts/preview-next-infrastructure.sh dev identity "$temp_dir/plan"
+grep -q 'deployment group what-if .*--validation-level Provider ' "$AZ_TEST_LOG"
+bash scripts/apply-next-infrastructure.sh dev identity "$temp_dir/plan.signature"
+grep -q 'deployment group create .*--subscription test .*--mode Incremental' "$AZ_TEST_LOG"
+for changed in plan parameters failure; do
+  : > "$AZ_TEST_LOG"
+  case "$changed" in
+    plan) export PLAN_OWNER=changed-owner ;;
+    parameters) export RESOURCE_OWNER=changed-owner ;;
+    failure) export PREVIEW_ERROR=true ;;
+  esac
+  if bash scripts/apply-next-infrastructure.sh dev identity "$temp_dir/plan.signature"; then
+    echo "Unapproved or failed $changed preview was applied." >&2; exit 1
+  fi
+  if grep -q 'deployment group create' "$AZ_TEST_LOG"; then
+    echo "Unapproved $changed changes reached deployment." >&2; exit 1
+  fi
+  unset PLAN_OWNER PREVIEW_ERROR
+  export RESOURCE_OWNER=test-owner
+done
+echo "Next.js identity, registry adoption, image preservation and fresh approval passed (mocked Azure only)."

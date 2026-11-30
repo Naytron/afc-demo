@@ -25,9 +25,10 @@ It checks reviewers before Azure login, builds both API/frontend images for Linu
 the source SHA in the frontend, locks both tags and emits `next-candidate/release.json`.
 No candidate workflow has been invoked as part of this migration.
 
-The v2 manifest has `version: 2`, `frontend: "nextjs"`, `commit`, `runId`, `apiImage` and `webImage`.
+The v2 manifest has `version: 2`, `frontend: "nextjs"`, `appVersion`, `commit`, `runId`, `apiImage` and `webImage`.
 Both images must be digests in the exact trusted ACR and expected repositories. It contains no
-WASM checksum. Before a future rollout, bind it to a successful exact main-branch source run:
+WASM checksum. `appVersion` must match the package at that exact source commit. Bind the candidate
+to a successful exact main-branch source run:
 
 ```bash
 # Files are from the same trusted run; use real values, not the illustrative placeholders.
@@ -35,15 +36,14 @@ node scripts/delivery.mjs verify-next-run source-run.json "$SOURCE_SHA" "$SOURCE
 node scripts/delivery.mjs verify-next artifacts/next-candidate "$SOURCE_SHA" "$ACR_LOGIN_SERVER" "$SOURCE_RUN"
 ```
 
-`next-candidate` is **not** `verified-release`: no Azure readiness or deployed acceptance has run.
-The later protected Next.js deploy/accept/promote workflow must deploy the exact two digests,
-check latest-ready revisions and actual running image values, then run
-`node scripts/smoke-next.mjs "$SITE_ORIGIN" "$API_BASE_URL" "$SOURCE_SHA"` and deployed public
-journeys before declaring dev acceptance. The smoke checks actual server-rendered competition
-links, API/process health, build-embedded revision and real 404s; it cannot itself attest the ARM
-running image. Production must consume retained dev-accepted digests, never rebuild. Implement
-that integration during the separately approved Azure activation stage, not by reusing legacy
-acceptance or changing `SOURCE_REVISION` on a running old image.
+`next-candidate` is **not** `verified-release`: it has not passed Azure readiness or deployed
+acceptance. The separate `next-deploy.yml` now implements **dev only**, not production promotion.
+It rechecks provenance, membership in main and the candidate's product version before cloud login;
+deploys the exact two digests; checks latest-ready single revisions and actual ARM image values;
+then runs version-aware SSR smoke and `npm run test:next:deployed`.
+The same browser acceptance also runs against the Linux AMD64 production container in cloud-free CI.
+Never change `SOURCE_REVISION` on a running old image to satisfy acceptance.
+Production still needs its own protected promotion of retained dev-accepted digests, never a rebuild.
 
 ### Next.js Azure preparation and owner gate
 
@@ -61,9 +61,10 @@ against live Azure was performed**:
 The owner must first configure the protected publisher environment and narrowly scoped OIDC/RBAC.
 The new environment needs `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`,
 `ACR_NAME` and `ACR_LOGIN_SERVER`; do not grant it application-deploy or role-assignment rights
-just to publish candidates. Any future apply identity needs its own reviewed resource-scoped
-permissions and protected environment. Existing preview/apply wrappers target the **legacy**
-template and are not an automatic Next.js apply path.
+just to publish candidates. The `infra-dev` apply identity needs reviewed app-resource-group
+permissions and registry-scoped permission to grant AcrPull; `dev` needs application-update and
+registry-read permissions. Configure their environment variables separately.
+Existing non-Next preview/apply wrappers still target the **legacy** template.
 
 `scripts/next-infrastructure-parameters.sh` performs reads only, requires an explicit
 `AZURE_SUBSCRIPTION_ID`, resolves an existing identity, adopts AcrPull GUIDs and preserves the
@@ -77,10 +78,71 @@ coverage/fingerprint classifier. It requires `RESOURCE_OWNER`, `COST_CENTER`, an
 production, and football page metadata still requires non-demo source data.
 Never upload its raw template/parameters/plan to this public repository's artifacts or logs.
 
-Reproduce the exact preview privately for review; before any later approved apply, regenerate and
-compare fingerprints and fail closed on changed/incomplete/ignored managed resources. Bootstrap,
-registry access and image deployment are separate approval steps because the stable principal must
-be known before registry preview. Cloud acceptance and permissions remain unverified until phase D.
+Reproduce the exact preview privately for review. Each rollout phase uses protected `infra-dev`
+jobs for preview and apply, checks required reviewers before login, retains only the fingerprint,
+and freshly reproduces it before incremental apply. Raw summaries/templates/parameters/plans stay
+in runner-private temporary files, never public artifacts. Changed/incomplete/ignored managed
+resources fail closed. Bootstrap, registry access and web deployment are separate invocations
+because the stable principal must exist before registry preview.
+
+### First Next.js dev rollout and version history
+
+Source integration and owner approval remain outstanding; none of these commands has deployed
+Next.js to Azure as part of this change.
+
+1. Review/integrate the migration PR through main protection. Confirm the new Next.js CI check's
+   displayed context and require it alongside the documented build/browser checks.
+2. Configure required reviewers/main-only policy on `next-release` (included in
+   `scripts/setup-github.ps1`), its least-privilege publisher OIDC/ACR access, and the `infra-dev`/`dev`
+   variables/permissions above. Inspect the repository's OIDC subject customization before creating
+   federation; do not assume the default name-based subject. Workload OIDC is separate from the
+   later customer Entra External ID setup.
+3. Publish one main candidate and note its successful run ID:
+
+   ```bash
+   gh workflow run next-release.yml --ref main -f publish=true
+   ```
+
+4. Run each phase separately, waiting for completion and reviewing the private preview before
+   approving apply. Use the same candidate run:
+
+   ```bash
+   gh workflow run next-deploy.yml --ref main -f source-run="$SOURCE_RUN" -f phase=identity
+   gh workflow run next-deploy.yml --ref main -f source-run="$SOURCE_RUN" -f phase=access
+   # Transfer dev API deployment ownership before web activation.
+   gh variable set NEXT_DEV_ENABLED --repo Naytron/afc-demo --body true
+   gh workflow run next-deploy.yml --ref main -f source-run="$SOURCE_RUN" -f phase=web
+   ```
+
+`NEXT_DEV_ENABLED` is a **repository** variable, not an App Configuration feature flag.
+When `true`, legacy `cd-dev` still validates main pushes but skips its build/deploy/acceptance lane.
+The Next.js web phase refuses to write without that ownership transfer, and both workflows share
+the `cd-dev` concurrency group so an already-running legacy rollout cannot race it.
+Next.js releases remain manual; setting this variable does not create automatic Next.js deployments.
+Keep the legacy app/resources/artifacts intact. To resume legacy automatic deployment, explicitly
+restore the matching legacy baseline and set the variable to `false`; never pass v2 artifacts to v1.
+
+Only successful deployed acceptance retains `next-accepted-dev` for 90 days. A separate,
+non-Azure history job then creates an immutable `v<appVersion>` source tag and a permanent
+`next-dev` GitHub deployment receipt containing both digests, source run/SHA, acceptance-run link
+and actual site/API URLs. It marks that receipt successful only after acceptance. Reusing the
+same tag for another commit fails before rollout; bump the version instead. History failures are
+visible and do not roll back an already-accepted application automatically.
+**No GitHub Release is published:** even a prerelease would trigger the existing production
+release workflow. Production Next.js promotion is not implemented or implicitly authorized.
+
+Before a new source candidate, document its version under a matching `CHANGELOG.md` heading, then:
+
+```bash
+npm version <next-semver> --workspace afc-web-next --no-git-tag-version
+```
+
+The version lifecycle hook updates the linked README source badge and rejects a missing changelog
+entry or ambiguous badge. Commit package/lock/changelog/README together. The public
+`/release-version.json` exposes the build's product version and embedded commit.
+README workflow/deployment/tag badges link to their evidence and update from GitHub after runs.
+The tag badge is the highest accepted semantic version, not a live image probe or rollback
+indicator; follow the latest deployment receipt for a rollback's accepted version and exact digests.
 
 The new generated ACA hostname requires no domain purchase but cannot inherit the old SWA default
 hostname. Retain the old app and explicit rollback links. Warm API/frontend replicas and Standard

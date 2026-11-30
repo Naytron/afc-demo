@@ -18,6 +18,7 @@ jobs:
 
   build:
     needs: validation
+    if: vars.NEXT_DEV_ENABLED != 'true'
     runs-on: ubuntu-latest
     environment: dev
     permissions:

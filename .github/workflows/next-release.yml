@@ -40,6 +40,10 @@ jobs:
         run: |
           gh api "repos/${GITHUB_REPOSITORY}/environments/next-release" > "$RUNNER_TEMP/next-environment.json"
           node scripts/delivery.mjs reviewers "$RUNNER_TEMP/next-environment.json"
+      - name: Reject a version tag belonging to another source commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/record-next-deployment.mjs check-tag "$GITHUB_SHA"
       - name: Azure login (owner-provisioned candidate-publisher identity)
         uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5 # v2
         with:

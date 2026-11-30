@@ -14,7 +14,7 @@ manual identity setup before finishing anonymous engineering work.
 | A | Next.js anonymous dashboard, competitions and matches; keep .NET API | Implemented on the development branch |
 | B | SEO/mobile/accessibility parity, dev/production browser checks, standalone Linux container | Locally verified; not cloud performance evidence |
 | C | Two-image release contract, cloud-free CI, separate Azure templates and updated instructions | Prepared; not deployed |
-| D | Dev rollout on generated ACA hostname, deployment acceptance and protected promotion wiring | Later owner approvals, scoped OIDC/RBAC and private reviewed what-if |
+| D | Dev rollout on generated ACA hostname, acceptance and version history | Dev workflow prepared; main integration, owner OIDC/RBAC and reviewed what-if outstanding; production promotion still later |
 | E | Real football provider activation | Later owner Key Vault secret and verified competition/season coverage; independent of identity |
 | F | Entra setup, then full Next.js server-session/BFF integration and account isolation checks | Later owner tenant, Web registration, flow, delegated consent and actual token verification |
 | Later | Domain/DNS, social federation, push, ratings/news/search and native iOS | Their service/ownership prerequisites; no broad mocked scaffolding now |

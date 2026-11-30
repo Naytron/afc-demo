@@ -9,6 +9,7 @@
     "check:next": "npm run lint --workspace afc-web-next && npm run typecheck --workspace afc-web-next",
     "test:next:unit": "node --test tests/next/*.test.ts",
     "test:next": "playwright test --config playwright.next.config.ts",
+    "test:next:deployed": "playwright test --config playwright.next.deployed.config.ts",
     "test:next:production": "npm run build:next && NEXT_TEST_PRODUCTION=1 playwright test --config playwright.next.config.ts",
     "test:next:container": "docker build --platform linux/amd64 --quiet -t afc-next-candidate:local -f src/afc-web-next/Dockerfile . && docker build --platform linux/amd64 --quiet -t afc-next-api-test:local -f src/afc-api/Dockerfile . && node scripts/test-next-container.mjs",
     "test:e2e": "playwright test",

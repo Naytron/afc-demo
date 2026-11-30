@@ -1,8 +1,9 @@
 {
   "name": "afc-web-next",
-  "version": "0.1.0",
+  "version": "0.1.0-next.1",
   "private": true,
   "scripts": {
+    "version": "node ../../scripts/update-version.mjs",
     "dev": "next dev",
     "build": "next build",
     "start": "node .next/standalone/src/afc-web-next/server.js",

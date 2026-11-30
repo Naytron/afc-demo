@@ -6,6 +6,23 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.1.0-next.1] - 2026-11-30
+
+Initial named **source candidate**, not an Azure release. Acceptance tags and deployment records
+are created only after the protected Next.js dev rollout succeeds.
+
+### Delivery and migration corrections
+
+- Added staged, main-only Next.js dev rollout with protected private previews/fresh apply checks,
+  exact two-image readiness, production-container/deployed browser acceptance, immutable accepted
+  source tags and durable deployment receipts. No GitHub Release or Next.js production promotion.
+- Added package-version-aware release provenance/markers and an npm lifecycle hook maintaining the
+  linked README source badge. GitHub-backed badges update only from their actual workflow/history.
+- Explicit repository-variable transfer of dev API deployment ownership prevents the retained legacy
+  lane from overwriting Next.js releases; both lanes share a rollout lock.
+- Default noindex on unavailable accounts and deterministic UTC hydration across differing ICU
+  punctuation; production-indexing and browser hydration regressions cover both fixes.
+
 ### Added
 
 - Public-first Next.js App Router migration candidate: anonymous SSR home, competition and match

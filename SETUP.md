@@ -36,6 +36,8 @@ dotnet run --project ./src/afc-apphost      # .NET Aspire AppHost
 The Aspire dashboard composes Next.js on <http://localhost:5183> and the .NET API on
 <http://localhost:5181>. Keep sign-in unavailable. For separate terminals, use
 `dotnet run --project src/afc-api` and `npm run dev:next`.
+Keep Aspire (or both separate-terminal processes) running while browsing. Browser-test servers
+are temporary and stop with the suite; opening a localhost link does not start the application.
 The legacy Blazor rollback/reference host still runs with `dotnet run --project src/afc-web-host`
 on 5182; it is no longer the default Aspire frontend.
 
@@ -139,11 +141,20 @@ they retrieve the Static Web Apps deployment token at runtime and do not store i
 
 ### Deployment and rollback
 
-`cd-dev.yml` deploys every `main` push to `rg-afc-dev`; `cd-prod.yml` deploys a published release
+The **legacy Blazor** `cd-dev.yml` deploys `main` pushes to `rg-afc-dev` until the repository variable
+`NEXT_DEV_ENABLED=true` transfers ownership to the manual Next.js dev lane.
+`cd-prod.yml` deploys a published legacy release
 through the protected `prod` environment. Both deploy an immutable API image tagged with the commit
 SHA and publish a PWA build configured with the deployed API URL. To roll back, redeploy a prior
 commit or release so its immutable image is selected, then redeploy the matching PWA build. Use App
 Configuration feature flags as the immediate kill switch for a flag-controlled capability.
+
+For the migration, follow the separate
+[Next.js rollout/version-history instructions](./docs/CI_CD.md#first-nextjs-dev-rollout-and-version-history).
+They retain SWA, require protected identity/access/web approvals, and record successful
+two-image acceptance before creating version tags and deployment badges. Do not publish a
+GitHub Release to populate a badge: the legacy production workflow listens to release events.
+Generated ACA hosting needs no purchased domain. Customer Entra setup below can remain deferred.
 
 ### Per‑stage additions
 

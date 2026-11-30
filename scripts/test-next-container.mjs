@@ -43,6 +43,10 @@ try {
   assert.equal(docker("inspect", "--format", "{{.Image}}", web), docker("image", "inspect", "--format", "{{.Id}}", image));
   const smoke = spawnSync(process.execPath, ["scripts/smoke-next.mjs", site, apiUrl, commit], { stdio: "inherit" });
   assert.equal(smoke.status, 0, "Container smoke failed");
+  const browser = spawnSync("npm", ["run", "test:next:deployed"], {
+    stdio: "inherit", env: { ...process.env, BASE_URL: site, API_URL: apiUrl, EXPECTED_COMMIT: commit },
+  });
+  assert.equal(browser.status, 0, "Production-container browser acceptance failed");
   const html = await (await fetch(site)).text();
   const assets = [...new Set([...html.matchAll(/(?:src|href)="([^"]+\.(?:js|css))"/g)].map(match => match[1]))];
   assert.ok(assets.length > 0, "No production assets found");

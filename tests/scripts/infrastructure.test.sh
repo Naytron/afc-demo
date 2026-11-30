@@ -89,6 +89,10 @@ fi
 bash scripts/preview-infrastructure.sh dev candidate "$temp_dir/plan.json" ProviderNoRbac
 grep -q 'deployment group what-if .*--validation-level ProviderNoRbac ' "$AZ_TEST_LOG"
 bash scripts/wait-api.sh dev expected-image
+bash scripts/wait-api.sh dev expected-image web-next
+if bash scripts/wait-api.sh dev expected-image unrelated; then
+  echo "Unsupported application component was accepted." >&2; exit 1
+fi
 if API_READY=old bash scripts/wait-api.sh dev expected-image; then
   echo "Old active revision was accepted." >&2; exit 1
 fi

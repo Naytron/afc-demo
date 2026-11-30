@@ -8,6 +8,10 @@
 > An independent Arsenal fan dashboard moving to **Next.js**, retaining the **.NET API** and **Azure**, with a staged roadmap
 > for accounts, live football data and grounded AI features. This is a demo, not an official Arsenal FC product.
 
+[![Source version](https://img.shields.io/badge/source_version-0.1.0--next.1-blue)](./CHANGELOG.md)
+[![Version tags](https://img.shields.io/github/v/tag/Naytron/afc-demo?include_prereleases&sort=semver&label=accepted%20version)](https://github.com/Naytron/afc-demo/tags)
+[![Next.js rollout](https://github.com/Naytron/afc-demo/actions/workflows/next-deploy.yml/badge.svg?branch=main)](https://github.com/Naytron/afc-demo/actions/workflows/next-deploy.yml)
+[![Next.js dev](https://img.shields.io/github/deployments/Naytron/afc-demo/next-dev?label=next%20dev)](https://github.com/Naytron/afc-demo/deployments)
 [![CI](https://github.com/Naytron/afc-demo/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/Naytron/afc-demo/actions/workflows/ci.yml?query=branch%3Amain)
 [![Browser tests](https://github.com/Naytron/afc-demo/actions/workflows/e2e.yml/badge.svg?branch=main)](https://github.com/Naytron/afc-demo/actions/workflows/e2e.yml?query=branch%3Amain)
 [![Dev deployment](https://github.com/Naytron/afc-demo/actions/workflows/cd-dev.yml/badge.svg?branch=main)](https://github.com/Naytron/afc-demo/actions/workflows/cd-dev.yml?query=branch%3Amain)
@@ -20,6 +24,9 @@
 
 Workflow badges track **main**, not this development branch or site uptime. Stage/data/identity
 badges describe the status snapshot below; they are not live probes.
+The source-version badge follows the npm version hook; it is **not deployment evidence**.
+Accepted-version tags and the `next-dev` deployment badge appear only after verified Next.js
+acceptance. Until that first rollout there is no accepted Next.js version.
 
 ---
 
@@ -46,7 +53,7 @@ Repository implementation is not proof of deployment or a passing main-branch wo
 | Accounts — Stage 3 | API authorization and legacy Blazor UI exist; Next.js sessions/BFF and owner Entra setup are deferred; sign-in unavailable |
 | Football API — Stage 4 foundation | Premier League adapter and secure activation script implemented; real provider activation and live checks outstanding |
 | Reliability | Bounded public-read retries, warm-replica configuration, startup/readiness probes and external monitoring implemented on the development branch, not yet deployed |
-| Delivery | Hardened GitHub Actions/Bicep gates implemented on the development branch; integration, required deployment permissions and protected rollout remain outstanding |
+| Delivery | Hardened gates, phased Next.js dev rollout and version-linked history implemented on the development branch; main integration, owner permissions and actual cloud acceptance remain outstanding |
 | Production and later stages | Production application stack not bootstrapped; event ingestion, push delivery and AI features remain planned |
 
 The dev stack includes seeded **Azure App Configuration**, a Cosmos user-profile container and
@@ -60,6 +67,7 @@ rollout; activate API-Football with a verified key/covered season independently 
 Do the owner Entra setup and full Next.js session integration later.
 See the [engineering-first sequence](./DELIVERY_PLAN.md#public-first-migration-execution-order).
 See [secure API-Football activation](./SETUP.md#secure-api-football-activation-independent-of-entra).
+See [version history and guarded dev rollout](./docs/CI_CD.md#first-nextjs-dev-rollout-and-version-history).
 Warm replicas and Standard availability tests add Azure costs. Monitoring notifications require an
 action group; without one, alerts are visible in Azure but no email or paging is configured.
 

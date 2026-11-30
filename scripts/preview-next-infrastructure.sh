@@ -15,4 +15,6 @@ az bicep build --file "$template" --stdout > "${output}.template.json"
 az deployment group what-if --subscription "$AZURE_SUBSCRIPTION_ID" --resource-group "rg-afc-${environment}" \
   --template-file "${output}.template.json" --parameters "@${output}.parameters.json" \
   --mode Incremental --validation-level Provider --no-pretty-print --output json > "$output"
-node scripts/delivery.mjs what-if "$output" "${output}.template.json" "${output}.parameters.json" "${output}.signature"
+node scripts/delivery.mjs what-if "$output" "${output}.template.json" "${output}.parameters.json" "${output}.signature" \
+  > "${output}.summary"
+printf 'Preview fingerprint: %s\n' "$(cat "${output}.signature")"

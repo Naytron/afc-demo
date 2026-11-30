@@ -1,13 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
+import { pathToFileURL } from "node:url";
 import { parse } from "yaml";
 import { analyzeWhatIf, publicConfiguration, requireReviewers, validateNextRun, validateRun, verifyBundle, verifyNextRelease } from "../../scripts/delivery.mjs";
+import { updateVersion, versionBadge } from "../../scripts/update-version.mjs";
+import { recordNextDeployment } from "../../scripts/record-next-deployment.mjs";
 
 const sha = "a".repeat(40);
+const { version: appVersion } = JSON.parse(readFileSync(new URL("../../src/afc-web-next/package.json", import.meta.url)));
 const image = `registry.azurecr.io/afc-api@sha256:${"b".repeat(64)}`;
 const run = {
   event: "push", head_branch: "main", path: ".github/workflows/cd-dev.yml",
@@ -19,18 +23,74 @@ const emptyTemplate = { resources: [] };
 
 test("Next.js manifests bind both digests to the trusted registry, commit and source run", () => {
   const manifest = {
-    version: 2, frontend: "nextjs", commit: sha, apiImage: image,
+    version: 2, frontend: "nextjs", appVersion, commit: sha, apiImage: image,
     webImage: `registry.azurecr.io/afc-web-next@sha256:${"c".repeat(64)}`, runId: "123",
   };
   assert.equal(verifyNextRelease(manifest, sha, "registry.azurecr.io", "123"), manifest);
   for (const patch of [
     { version: 1 }, { frontend: "blazor" }, { commit: "d".repeat(40) }, { runId: "124" }, { runId: 123 },
+    { appVersion: undefined }, { appVersion: "99.0.0" },
     { apiImage: image.replace("registry.", "foreign.") }, { webImage: image },
     { webImage: "registry.azurecr.io/afc-web-next:latest" }, { webImage: undefined },
     { webImage: manifest.webImage + "/extra" },
   ]) assert.throws(() => verifyNextRelease({ ...manifest, ...patch }, sha, "registry.azurecr.io", "123"));
   assert.throws(() => verifyNextRelease(manifest, sha, "foreign.azurecr.io", "123"));
   assert.throws(() => verifyNextRelease(manifest, sha, "registryXazurecrXio", "123"));
+});
+
+test("the source badge and versioned changelog follow the declared application version", () => {
+  const readme = readFileSync(new URL("../../README.md", import.meta.url), "utf8");
+  assert.ok(readme.includes(versionBadge(appVersion)), "Run the npm version hook to update the README badge");
+  assert.ok(readFileSync(new URL("../../CHANGELOG.md", import.meta.url), "utf8").includes(`## [${appVersion}]`));
+});
+
+test("the npm version hook updates only the version badge and refuses undocumented or ambiguous bumps", () => {
+  const directory = mkdtempSync(join(tmpdir(), "afc-version-"));
+  try {
+    mkdirSync(join(directory, "src/afc-web-next"), { recursive: true });
+    writeFileSync(join(directory, "src/afc-web-next/package.json"), JSON.stringify({ version: "1.2.3-next.2" }));
+    const readme = `# Site\n${versionBadge("1.2.2")}\nKeep this content.\n`;
+    writeFileSync(join(directory, "README.md"), readme);
+    writeFileSync(join(directory, "CHANGELOG.md"), "## [1.2.2]\n");
+    const root = pathToFileURL(`${directory}/`);
+    assert.throws(() => updateVersion(root), /Document 1.2.3-next.2/);
+    assert.equal(readFileSync(join(directory, "README.md"), "utf8"), readme);
+    writeFileSync(join(directory, "CHANGELOG.md"), "## [1.2.3-next.2]\n");
+    updateVersion(root);
+    assert.equal(readFileSync(join(directory, "README.md"), "utf8"),
+      readme.replace(versionBadge("1.2.2"), versionBadge("1.2.3-next.2")));
+    writeFileSync(join(directory, "README.md"), readme + versionBadge("1.2.1"));
+    assert.throws(() => updateVersion(root), /exactly one/);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("accepted history binds the version tag and permanent deployment record without publishing releases", async () => {
+  const manifest = { version: 2, frontend: "nextjs", appVersion, commit: sha, apiImage: image,
+    webImage: `registry.azurecr.io/afc-web-next@sha256:${"c".repeat(64)}`, runId: "123" };
+  const options = { repository: "Naytron/afc-demo", sha, registry: "registry.azurecr.io", sourceRun: "123",
+    site: "https://web.test", api: "https://api.test", runUrl: "https://github.com/Naytron/afc-demo/actions/runs/456" };
+  const calls = [];
+  const request = async (path, body) => {
+    calls.push({ path, body });
+    return !body ? null : path.endsWith("/deployments") ? { id: 789 } : {};
+  };
+  await recordNextDeployment(manifest, options, request);
+  assert.equal(calls[1].body.ref, `refs/tags/v${appVersion}`);
+  assert.equal(calls[1].body.sha, sha);
+  assert.equal(calls[2].body.auto_merge, false);
+  assert.equal(calls[2].body.environment, "next-dev");
+  assert.deepEqual(calls[2].body.payload.webImage, manifest.webImage);
+  assert.equal(calls[3].body.state, "success");
+  assert.equal(calls[3].body.environment_url, options.site);
+  assert.ok(calls.every(call => !call.path.includes("/releases")));
+  const writes = [];
+  await assert.rejects(recordNextDeployment(manifest, options, async (_path, body) => {
+    if (body) writes.push(body);
+    return { object: { sha: "d".repeat(40) } };
+  }), /another commit/);
+  assert.deepEqual(writes, []);
 });
 
 test("Next.js and legacy release provenance cannot be interchanged", () => {
@@ -221,7 +281,7 @@ test("PR previews are protected, fork-excluded and drift never auto-applies", ()
 });
 
 test("all new delivery workflow actions are SHA pinned and credential permissions stay out of validation", () => {
-  for (const name of ["ci", "validation", "cd-dev", "cd-prod", "deploy", "infrastructure-preview", "next-release"]) {
+  for (const name of ["ci", "validation", "cd-dev", "cd-prod", "deploy", "infrastructure-preview", "next-release", "next-deploy"]) {
     const value = workflow(name);
     for (const job of Object.values(value.jobs)) {
       for (const step of job.steps ?? []) {
@@ -231,6 +291,35 @@ test("all new delivery workflow actions are SHA pinned and credential permission
   }
   assert.deepEqual(workflow("validation").permissions, { contents: "read" });
   assert.deepEqual(workflow("cd-dev").permissions, { contents: "read" });
+});
+
+test("Next.js dev rollout cannot skip source, approval, fresh preview or deployed acceptance gates", () => {
+  const next = workflow("next-deploy");
+  assert.equal(next.concurrency.group, workflow("cd-dev").concurrency.group);
+  assert.equal(workflow("cd-dev").jobs.build.if, "vars.NEXT_DEV_ENABLED != 'true'");
+  assert.match(commands(next.jobs.provenance), /NEXT_DEV_ENABLED.*!= true/);
+  assert.equal(next.on.push, undefined);
+  assert.equal(next.jobs.provenance.if, "github.ref == 'refs/heads/main'");
+  assert.match(commands(next.jobs.provenance), /verify-next-run/);
+  assert.match(commands(next.jobs.provenance), /merge-base --is-ancestor/);
+  for (const job of [next.jobs.preview, next.jobs.infrastructure]) {
+    assert.equal(job.environment, "infra-dev");
+    const steps = job.steps;
+    assert.ok(steps.findIndex(step => step.run?.includes("delivery.mjs reviewers")) <
+      steps.findIndex(step => step.uses?.startsWith("azure/login@")));
+    assert.doesNotMatch(JSON.stringify(steps.filter(step => step.uses?.startsWith("actions/upload-artifact@"))),
+      /parameters|template|\.json/);
+  }
+  assert.deepEqual(next.jobs.application.needs, ["provenance", "infrastructure"]);
+  assert.equal(next.jobs.application.if, "inputs.phase == 'web'");
+  assert.match(commands(next.jobs.application), /wait-api.sh dev "\$image" "\$component"/);
+  assert.match(commands(next.jobs.application), /test:next:deployed/);
+  assert.doesNotMatch(commands(next.jobs.application), /acr build|dotnet publish|SOURCE_REVISION=/);
+  assert.deepEqual(next.jobs.history.needs, ["provenance", "application"]);
+  assert.match(commands(next.jobs.history), /record-next-deployment.mjs record/);
+  const apply = readFileSync(new URL("../../scripts/apply-next-infrastructure.sh", import.meta.url), "utf8");
+  assert.ok(apply.indexOf("preview-next-infrastructure.sh") < apply.indexOf("compare-what-if"));
+  assert.ok(apply.indexOf("compare-what-if") < apply.indexOf("az deployment group create"));
 });
 
 test("Next.js candidate publication is opt-in, main-only, approval-protected and never deploys", () => {

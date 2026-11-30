@@ -79,7 +79,7 @@ $prodBody = @{
     reviewers                = $reviewers
     deployment_branch_policy = @{ protected_branches = $true; custom_branch_policies = $false }
 }
-foreach ($environment in @('prod', 'infra-dev', 'infra-prod')) {
+foreach ($environment in @('prod', 'infra-dev', 'infra-prod', 'next-release')) {
     Invoke-GhJson -Method PUT -Path "repos/$Repo/environments/$environment" -Body $prodBody
 }
 foreach ($environment in @('preview-dev', 'preview-prod')) {

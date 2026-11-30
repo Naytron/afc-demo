@@ -32,8 +32,10 @@ export function verifyBundle(directory, expectedSha) {
 }
 
 export function verifyNextRelease(manifest, expectedSha, registry, runId) {
+  const { version } = readJson(new URL("../src/afc-web-next/package.json", import.meta.url));
   if (!/^[a-z0-9]+\.azurecr\.io$/.test(registry) ||
       manifest.version !== 2 || manifest.frontend !== "nextjs" ||
+      manifest.appVersion !== version ||
       !shaPattern.test(expectedSha) || manifest.commit !== expectedSha ||
       typeof manifest.runId !== "string" || !/^[1-9][0-9]*$/.test(manifest.runId) || manifest.runId !== runId) {
     throw new Error("Invalid Next.js release provenance.");
@@ -155,7 +157,8 @@ function main([command, ...args]) {
   switch (command) {
     case "create-next": {
       const [directory, commit, apiImage, webImage, runId, registry] = args;
-      const manifest = verifyNextRelease({ version: 2, frontend: "nextjs", commit, apiImage, webImage, runId },
+      const { version: appVersion } = readJson(new URL("../src/afc-web-next/package.json", import.meta.url));
+      const manifest = verifyNextRelease({ version: 2, frontend: "nextjs", appVersion, commit, apiImage, webImage, runId },
         commit, registry, runId);
       writeFileSync(join(directory, "release.json"), JSON.stringify(manifest, null, 2));
       break;
