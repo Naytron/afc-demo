@@ -13,6 +13,8 @@ are created only after the protected Next.js dev rollout succeeds.
 
 ### Delivery and migration corrections
 
+- Updated the local Aspire SDK/AppHost to patched 13.6.5 after clean CI restores identified
+  GHSA-f7vh-h5g3-7jrh in 13.6.1; NuGet audit and warnings-as-errors remain enabled.
 - Added staged, main-only Next.js dev rollout with protected private previews/fresh apply checks,
   exact two-image readiness, production-container/deployed browser acceptance, immutable accepted
   source tags and durable deployment receipts. No GitHub Release or Next.js production promotion.
