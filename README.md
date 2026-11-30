@@ -72,6 +72,10 @@ versioned routing configuration; `infra/main.bicep` preserves this setting.
 
 ### API-Football foundation
 
+For Azure activation using Key Vault and coverage checks, see
+[secure API-Football activation](./SETUP.md#secure-api-football-activation-independent-of-entra).
+Identity setup remains a separate [manual Entra checklist](./SETUP.md#manual-entra-checklist-owner-action).
+
 The Core API now has an opt-in `ApiFootball` adapter for **Arsenal's Premier League fixtures and
 Premier League standings**. This starts the Stage 4 provider work without waiting for Stage 3
 identity setup; it does not complete either stage. Cup/Champions League integration, lineups,

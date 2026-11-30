@@ -155,6 +155,15 @@ immutable owner/repository IDs in its prefix; append the appropriate suffix abov
 The workflows also check for required reviewers before protected writes, so an accidentally
 auto-created bare environment fails closed.
 
+Optionally set `ALERT_ACTION_GROUP_ID` in the release and matching infrastructure/preview environments
+to the same existing Azure Monitor action group ID. Bicep adds a three-region Standard availability
+test of `/api/configuration` every five minutes and a severity-2 alert when two locations fail.
+Without an action group, alerts are visible in Azure but **no email or paging is configured**.
+Standard availability tests and keeping one dev API replica warm incur additional Azure charges.
+Use the same variable when reproducing a plan locally:
+`export ALERT_ACTION_GROUP_ID="$(gh variable get ALERT_ACTION_GROUP_ID --env "$TARGET_ENV")"`
+(omit it if no action group is configured).
+
 Existing `afc-gh-dev`/`afc-gh-prod` identities remain the App Configuration data owners. Infrastructure
 identities need deployment/resource permissions on the environment RG, scoped role-assignment write
 access for declared roles, and nested-deployment/role permissions on the shared registry RG.

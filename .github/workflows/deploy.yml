@@ -59,6 +59,7 @@ jobs:
           ACR_RESOURCE_ID: ${{ vars.ACR_RESOURCE_ID }}
           RESOURCE_OWNER: ${{ vars.RESOURCE_OWNER }}
           COST_CENTER: ${{ vars.COST_CENTER }}
+          ALERT_ACTION_GROUP_ID: ${{ vars.ALERT_ACTION_GROUP_ID }}
         run: |
           mkdir -p artifacts/preview
           image="$(node -p "JSON.parse(require('fs').readFileSync('artifacts/release/release.json')).image")"
@@ -104,6 +105,7 @@ jobs:
           ACR_RESOURCE_ID: ${{ vars.ACR_RESOURCE_ID }}
           RESOURCE_OWNER: ${{ vars.RESOURCE_OWNER }}
           COST_CENTER: ${{ vars.COST_CENTER }}
+          ALERT_ACTION_GROUP_ID: ${{ vars.ALERT_ACTION_GROUP_ID }}
         run: bash scripts/apply-infrastructure.sh "$TARGET_ENV" artifacts/preview/what-if.json
 
   application:

@@ -8,6 +8,14 @@ All notable changes to this project are documented here. The format is based on
 
 ### Added
 
+- Dashboard startup hardening: bounded transient retries for public JSON reads, a warm API replica
+  in both environments, distinct startup/readiness/liveness probes, and external public-configuration
+  availability tests/alerts. Release smoke checks verify both API configuration and the frontend's
+  API URL. Includes cold-start recovery, timeout, cancellation and permanent-failure regression tests.
+- Secure API-Football activation preflight: verify Arsenal fixtures and full league-table season
+  coverage before saving a versioned Key Vault reference and selecting the provider. No credentials
+  are committed or sent to the frontend, and Entra stays off. Manual Entra setup has a dedicated
+  checklist in `SETUP.md`. Live provider activation still requires an owner-supplied key.
 - Hardened Bicep delivery: shared validation gates before dev release builds, checksum-verified
   frontend and digest-pinned API promotion after dev acceptance, approved/rechecked infrastructure
   changes, protected PR/weekly drift previews, and Bicep-owned runtime RBAC with existing GUID

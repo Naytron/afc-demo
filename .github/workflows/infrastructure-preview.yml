@@ -53,6 +53,7 @@ jobs:
           ACR_LOGIN_SERVER: ${{ vars.ACR_LOGIN_SERVER }}
           RESOURCE_OWNER: ${{ vars.RESOURCE_OWNER }}
           COST_CENTER: ${{ vars.COST_CENTER }}
+          ALERT_ACTION_GROUP_ID: ${{ vars.ALERT_ACTION_GROUP_ID }}
         run: |
           bash scripts/preview-infrastructure.sh "$TARGET_ENV" "$ACR_LOGIN_SERVER/afc-api:bootstrap" "$RUNNER_TEMP/what-if.json" ProviderNoRbac
       - name: Flag scheduled drift

@@ -4,6 +4,7 @@
 @inject NavigationManager Navigation
 @inject ILogger<Home> Logger
 @inject IJSRuntime JS
+@implements IDisposable
 
 <PageTitle>Arsenal this season | AFC Trophy</PageTitle>
 
@@ -118,6 +119,7 @@ else
     private HomeResponse? home;
     private string? error;
     private bool restored;
+    private CancellationTokenSource? request;
     protected override Task OnInitializedAsync() => LoadAsync();
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
@@ -130,14 +132,25 @@ else
 
     private async Task LoadAsync()
     {
+        request?.Cancel();
+        request?.Dispose();
+        request = new CancellationTokenSource();
+        var token = request.Token;
         error = null;
         home = null;
-        try { home = await Api.GetHomeAsync(); }
+        try { var result = await Api.GetHomeAsync(token); if (!token.IsCancellationRequested) home = result; }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException)
         {
             Logger.LogWarning(exception, "Could not load the season dashboard");
             error = "The football service is unavailable. Please try again.";
         }
+    }
+
+    public void Dispose()
+    {
+        request?.Cancel();
+        request?.Dispose();
     }
 
     private void SignIn() => Navigation.NavigateToLogin("authentication/login");

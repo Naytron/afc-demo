@@ -2,7 +2,6 @@ using Afc.Web;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.AspNetCore.Components.WebAssembly.Hosting;
 using Microsoft.AspNetCore.Components.WebAssembly.Authentication;
-using System.Net.Http.Json;
 
 var builder = WebAssemblyHostBuilder.CreateDefault(args);
 builder.RootComponents.Add<HeadOutlet>("head::after");
@@ -17,8 +16,7 @@ if (builder.HostEnvironment.IsProduction())
             BaseAddress = new Uri(builder.HostEnvironment.BaseAddress),
             Timeout = TimeSpan.FromSeconds(15)
         };
-        var deployment = await deploymentClient.GetFromJsonAsync<Dictionary<string, string>>("deployment-config.json")
-            ?? throw new System.Text.Json.JsonException("Deployment configuration was empty.");
+        var deployment = await ApiJson.GetAsync<Dictionary<string, string>>(deploymentClient, "deployment-config.json");
         if (!deployment.TryGetValue("ApiBaseUrl", out var configuredUrl) ||
             !Uri.TryCreate(configuredUrl, UriKind.Absolute, out var uri) ||
             uri.Scheme != Uri.UriSchemeHttps || !string.IsNullOrEmpty(uri.UserInfo) ||
@@ -44,8 +42,7 @@ using var bootstrap = new HttpClient
 Afc.Domain.PublicAppConfiguration configuration;
 try
 {
-    configuration = await bootstrap.GetFromJsonAsync<Afc.Domain.PublicAppConfiguration>("api/configuration")
-        ?? throw new System.Text.Json.JsonException("The configuration response was empty.");
+    configuration = await ApiJson.GetAsync<Afc.Domain.PublicAppConfiguration>(bootstrap, "api/configuration");
 }
 catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException)
 {

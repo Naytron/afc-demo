@@ -15,6 +15,31 @@ test("published artifact stays environment-neutral and uses separate deployment 
   await expect(page.getByRole("heading", { name: "Arsenal this season." })).toBeVisible();
 });
 
+test("published startup recovers from transient deployment and API configuration failures", async ({ page }) => {
+  let deploymentAttempts = 0;
+  let apiAttempts = 0;
+  await page.route("**/deployment-config.json", route => {
+    deploymentAttempts++;
+    return deploymentAttempts < 3
+      ? route.fulfill({ status: 503, body: "Starting" })
+      : route.fulfill({ json: { ApiBaseUrl: "https://api.example.test/" } });
+  });
+  await page.route("https://api.example.test/**", async route => {
+    if (route.request().url().endsWith("/api/configuration") && ++apiAttempts < 3) {
+      return route.fulfill({ status: 502, body: "Starting" });
+    }
+    const response = await route.fetch({
+      url: route.request().url().replace("https://api.example.test/", "http://localhost:5181/")
+    });
+    await route.fulfill({ response });
+  });
+  await page.goto("/");
+  await expect(page.locator(".trophy")).toHaveCount(4);
+  expect(deploymentAttempts).toBe(3);
+  expect(apiAttempts).toBe(3);
+  await expect(page.getByRole("button", { name: "Retry dashboard" })).toHaveCount(0);
+});
+
 for (const [name, body] of [
   ["missing", null],
   ["malformed", "not-json"],

@@ -13,6 +13,10 @@ cat > "$temp_dir/curl" <<'MOCK'
 set -euo pipefail
 case "$*" in
   *"/health") printf '{"status":"%s"}' "${HEALTH_STATUS:-ok}" ;;
+  *"/api/configuration")
+    if [ -n "${API_CONFIGURATION:-}" ]; then printf '%s' "$API_CONFIGURATION"
+    else echo '{"displayName":"AFC Trophy","authentication":{"enabled":false}}'; fi ;;
+  *"/deployment-config.json") printf '{"ApiBaseUrl":"%s"}' "${DEPLOYMENT_API:-https://api.test/}" ;;
   *"/release-version.json") printf '{"commit":"%s","webSha256":"%s"}' "$TEST_COMMIT" "$TEST_CHECKSUM" ;;
   *"https://site.test/") echo '<div id="app"></div>' ;;
   *) echo "Unexpected curl arguments." >&2; exit 1 ;;
@@ -29,5 +33,11 @@ if TEST_CHECKSUM=wrong bash "$root/scripts/smoke.sh" https://site.test https://a
 fi
 if HEALTH_STATUS=failed bash "$root/scripts/smoke.sh" https://site.test https://api.test "$sha" "$checksum"; then
   echo "Unhealthy API was accepted." >&2; exit 1
+fi
+if API_CONFIGURATION='{}' bash "$root/scripts/smoke.sh" https://site.test https://api.test "$sha" "$checksum"; then
+  echo "Broken API configuration was accepted." >&2; exit 1
+fi
+if DEPLOYMENT_API=https://wrong.test/ bash "$root/scripts/smoke.sh" https://site.test https://api.test "$sha" "$checksum"; then
+  echo "Frontend pointing at the wrong API was accepted." >&2; exit 1
 fi
 echo "Release marker, artifact checksum and health smoke tests passed."

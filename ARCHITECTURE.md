@@ -109,13 +109,20 @@ flowchart LR
 
 - **APIM** fronts all callable APIs (Stage 8) for governance, throttling, product keys, and a stable
   contract for web + admin + future native iOS.
-- **Core API** runs as a **Container App** (scales to zero, revisions for blue/green).
+- **Core API** runs as a **Container App** (at least one warm replica per environment, revisions
+  for blue/green). Startup probes allow up to three minutes; readiness gates traffic only after
+  application startup completes. All three probes use the existing `/health` endpoint, which
+  indicates process readiness, not a guarantee of upstream provider availability. Configuration availability is
+  checked externally from three regions with an Azure Monitor alert.
 - **Event‑driven ingestion**: timer Functions poll the provider, publish fixture/lineup events to
   **Event Hubs**; the API projects them into Cosmos and triggers notifications.
 - **AI features** are isolated Functions using **Semantic Kernel** over **Foundry** models, writing
   results to **Cosmos** and indexing into **AI Search**.
 - **Config & secrets** are externalized to **App Configuration** (flags) and **Key Vault** (secrets),
   accessed via **managed identity**.
+- Public frontend JSON reads retry transient transport/timeouts and HTTP 408/502/503/504 at most
+  twice (one- and two-second backoffs, 15 seconds per attempt). Account writes are never retried
+  automatically; permanent HTTP errors and malformed JSON remain explicit failures.
 
 ---
 

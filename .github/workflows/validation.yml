@@ -29,6 +29,7 @@ jobs:
           npm ci --ignore-scripts
           npm run test:delivery
           bash tests/scripts/configuration.test.sh
+          bash tests/scripts/football-data.test.sh
           bash tests/scripts/infrastructure.test.sh
           bash tests/scripts/smoke.test.sh
       - name: Compile infrastructure and environment parameters

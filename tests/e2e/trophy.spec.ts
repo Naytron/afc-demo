@@ -102,12 +102,29 @@ test("API error can be retried; empty data is not an error", async ({ page }) =>
 });
 
 test("bootstrap configuration error is recoverable", async ({ page }) => {
-  await page.route("**/api/configuration", route => route.fulfill({ status: 503, body: "Unavailable" }));
+  let attempts = 0;
+  await page.route("**/api/configuration", route => {
+    attempts++;
+    return route.fulfill({ status: 503, body: "Unavailable" });
+  });
   await page.goto("/");
-  await expect(page.getByRole("alert")).toContainText("configuration service is unavailable");
+  await expect(page.getByRole("alert")).toContainText("configuration service is unavailable", { timeout: 10000 });
+  expect(attempts).toBe(3);
   await page.unroute("**/api/configuration");
   await page.getByRole("button", { name: "Retry dashboard" }).click();
   await expect(page.locator(".trophy")).toHaveCount(4);
+});
+
+test("cold-start configuration failures recover without a page reload", async ({ page }) => {
+  let attempts = 0;
+  await page.route("**/api/configuration", route => {
+    attempts++;
+    return attempts < 3 ? route.fulfill({ status: 503, body: "Starting" }) : route.continue();
+  });
+  await page.goto("/");
+  await expect(page.locator(".trophy")).toHaveCount(4, { timeout: 10000 });
+  expect(attempts).toBe(3);
+  await expect(page.getByRole("button", { name: "Retry dashboard" })).toHaveCount(0);
 });
 
 test("competition and match failures offer working retry actions", async ({ page }) => {

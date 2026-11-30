@@ -3,6 +3,9 @@
 How to prepare a machine for local development and how each environment is provisioned. Stage 1 is available locally with mock data. This guide describes the prerequisites for the local
 baseline and later cloud stages.
 
+**Returning to identity setup?** The [manual Entra checklist](#manual-entra-checklist-owner-action)
+is below. Sign-in can stay disabled while the public football API is developed and verified.
+
 ---
 
 ## 1. Prerequisites (local)
@@ -77,11 +80,8 @@ app resources).
 az bicep build \
   --file ./infra/main.bicep
 
-# CI performs this deployment after Azure OIDC login
-az deployment group create \
-  --resource-group rg-afc-dev \
-  --template-file ./infra/main.bicep \
-  --parameters ./infra/params.dev.bicepparam
+# Review/apply uses the guarded scripts and protected infrastructure environment.
+# See docs/CI_CD.md for the required environment variables and approval steps.
 ```
 
 ### One‑time platform setup
@@ -119,6 +119,11 @@ Configuration feature flags as the immediate kill switch for a flag-controlled c
   resource group/environment). This idempotently seeds non-secret application defaults and feature
   flags without replacing existing keys; `Application:TestValue` is a visible sample value.
   The template deploys the Cosmos `users` container and grants the API data-plane access.
+
+### Manual Entra checklist (owner action)
+
+Leave `Authentication:Enabled=false` while completing these steps. No client secret belongs in the SPA.
+
 - Stage 3 sign-in (new projects): create a **Microsoft Entra External ID external tenant** in the
   Microsoft Entra admin center. The application owner must own the tenant and its provider accounts;
   the repo does not create customer identity tenants or store social-provider credentials. Register
@@ -152,6 +157,43 @@ Configuration feature flags as the immediate kill switch for a flag-controlled c
   [Google federation setup](https://learn.microsoft.com/en-us/entra/external-id/customers/how-to-google-federation-customers),
   [Apple federation setup](https://learn.microsoft.com/en-us/entra/external-id/customers/how-to-apple-federation-customers),
   and [custom OIDC federation](https://learn.microsoft.com/en-us/entra/external-id/customers/how-to-custom-oidc-federation-customers).
+
+### Secure API-Football activation (independent of Entra)
+
+Fixtures, Premier League standings and match details already pass through `IFootballDataProvider`;
+anonymous reads do not depend on sign-in. To enable the real provider:
+
+1. Put the API-Football key into the environment's Key Vault using the portal or approved secret
+   tooling. Do not paste it into chat, frontend settings, GitHub variables or a command line.
+   Record its **versioned secret URI**, not the key. The API identity needs Key Vault Secrets User
+   access (declared by `infra/accounts.bicep`); the operator needs secret-read and App Configuration
+   Data Owner permissions. The script does not grant itself permissions.
+2. Set `AZURE_SUBSCRIPTION_ID` explicitly to the AFC subscription and run:
+
+   ```bash
+   bash scripts/configure-football-data.sh dev 2026 \
+     https://<environment-vault>.vault.azure.net/secrets/<secret-name>/<32-character-version>
+   ```
+
+3. The script makes two bounded provider reads before changing anything: Arsenal fixtures and
+   a full 20-team Premier League table for the requested season. HTTP errors, provider errors,
+   missing coverage, pagination and wrong-season responses stop activation. It never substitutes
+   sample data or prints the key. Existing authentication settings are untouched.
+4. On success it saves a Key Vault reference, explicit season and provider URL in App Configuration,
+   then selects `ApiFootball`. A mid-write failure leaves the provider at `Mock`; inspect the error
+   and rerun. Restart via an approved API deployment because provider selection and the secret are
+   loaded at process startup. A failed preflight requires no restart.
+5. Verify `/api/home`, `/api/competitions/PL` and a returned `/api/fixtures/<id>` show
+   `data.isDemo=false` with the expected season. A browser visit must show provider labeling and
+   real results, not the fixed demo clock. To roll back, set `FootballData:Provider=Mock` and restart
+   through the same approved deployment path.
+
+Real activation still requires a valid key and subscription-covered season; no live provider call
+is part of local tests. This wiring covers Premier League fixtures/standings only, not cup coverage,
+lineup ingestion, player statistics, Event Hubs or notification delivery.
+
+### Later stages
+
 - Stage 4: **Event Hubs** + switch provider secret to **API-Football**.
 - Stage 5–7: **Foundry** deployment, **AI Search** service, model access.
 - Stage 8: **API Management** + admin portal + Key Vault hardening.
@@ -168,6 +210,15 @@ redeploy**. Local development falls back to JSON flags so the app runs offline. 
 
 ## 6. Troubleshooting
 
+- **Cold-start dashboard failure** → public JSON GETs retry only transient transport failures,
+  timeouts and HTTP 408/502/503/504 (three attempts, 15 seconds each, one- and two-second backoffs).
+  Persistent failure ends in a visible retry action; account writes are not automatically repeated.
+  Bicep keeps one API replica warm in dev and prod and separates startup/readiness/liveness probes.
+  These settings take effect only after approved deployment; keeping dev warm has an ongoing cost.
+  Release readiness allows 60 checks at five-second intervals (plus Azure API request time), so the
+  three-minute startup allowance does not consume the entire rollout wait budget.
+  App Configuration is still required during API startup: a configuration outage must fail closed,
+  not silently enable defaults or authentication.
 - **Delivery blocked by a missing environment/permission** → configure the new protected
   `infra-dev`, `infra-prod`, `preview-dev` and `preview-prod` environments and their OIDC identities
   using [the delivery setup guide](./docs/CI_CD.md#4-environment-and-identity-setup). No unsafe

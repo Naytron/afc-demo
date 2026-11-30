@@ -106,7 +106,8 @@ public sealed class SeasonExperienceTests : BunitContext
             Content = JsonContent.Create(new HomeResponse(null, [], false, Data))
         });
         var cut = Render<Home>();
-        cut.WaitForAssertion(() => Assert.Contains("unavailable", cut.Find("[role=alert]").TextContent, StringComparison.Ordinal));
+        cut.WaitForAssertion(() => Assert.Contains("unavailable", cut.Find("[role=alert]").TextContent, StringComparison.Ordinal),
+            TimeSpan.FromSeconds(10));
         fail = false;
         cut.Find("button").Click();
         cut.WaitForAssertion(() =>
