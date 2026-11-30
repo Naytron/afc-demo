@@ -1,7 +1,16 @@
 {
   "name": "afc-demo-e2e",
   "private": true,
+  "workspaces": ["src/afc-web-next"],
   "scripts": {
+    "dev:next": "npm run dev --workspace afc-web-next -- --port 5183",
+    "build:next": "npm run build --workspace afc-web-next && node scripts/prepare-next.mjs",
+    "start:next": "npm run start --workspace afc-web-next",
+    "check:next": "npm run lint --workspace afc-web-next && npm run typecheck --workspace afc-web-next",
+    "test:next:unit": "node --test tests/next/*.test.ts",
+    "test:next": "playwright test --config playwright.next.config.ts",
+    "test:next:production": "npm run build:next && NEXT_TEST_PRODUCTION=1 playwright test --config playwright.next.config.ts",
+    "test:next:container": "docker build --platform linux/amd64 --quiet -t afc-next-candidate:local -f src/afc-web-next/Dockerfile . && docker build --platform linux/amd64 --quiet -t afc-next-api-test:local -f src/afc-api/Dockerfile . && node scripts/test-next-container.mjs",
     "test:e2e": "playwright test",
     "test:delivery": "node --test tests/scripts/delivery.test.mjs",
     "test:published": "dotnet publish src/afc-web/Afc.Web.csproj --configuration Release --output artifacts/published-test && playwright test --config playwright.published.config.ts"

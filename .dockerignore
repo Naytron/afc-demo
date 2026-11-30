@@ -6,3 +6,10 @@ node_modules
 playwright-report
 test-results
 artifacts
+**/.next
+**/node_modules
+**/tsconfig.tsbuildinfo
+.env
+.env.*
+**/.env
+**/.env.*

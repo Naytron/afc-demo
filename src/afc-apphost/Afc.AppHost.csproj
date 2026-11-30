@@ -10,6 +10,5 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../afc-api/Afc.Api.csproj" />
-    <ProjectReference Include="../afc-web-host/Afc.Web.Host.csproj" />
   </ItemGroup>
 </Project>
