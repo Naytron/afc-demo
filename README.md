@@ -5,7 +5,7 @@
 
 # AFC Trophy — Arsenal Fan Dashboard
 
-> An independent Arsenal fan dashboard built with **Blazor** and **Azure**, with a staged roadmap
+> An independent Arsenal fan dashboard moving to **Next.js**, retaining the **.NET API** and **Azure**, with a staged roadmap
 > for accounts, live football data and grounded AI features. This is a demo, not an official Arsenal FC product.
 
 [![CI](https://github.com/Naytron/afc-demo/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/Naytron/afc-demo/actions/workflows/ci.yml?query=branch%3Amain)
@@ -42,7 +42,8 @@ Repository implementation is not proof of deployment or a passing main-branch wo
 | Area | Current position |
 | --- | --- |
 | Dashboard | Stages 1–2 deployed to dev; fixtures, competition views and match details use synthetic data |
-| Accounts — Stage 3 | OIDC and preferences implemented; sign-in disabled pending manual Entra setup and end-to-end verification |
+| Public Next.js candidate | Anonymous dashboard, competitions and matches implemented and locally verified; Azure rollout is not performed |
+| Accounts — Stage 3 | API authorization and legacy Blazor UI exist; Next.js sessions/BFF and owner Entra setup are deferred; sign-in unavailable |
 | Football API — Stage 4 foundation | Premier League adapter and secure activation script implemented; real provider activation and live checks outstanding |
 | Reliability | Bounded public-read retries, warm-replica configuration, startup/readiness probes and external monitoring implemented on the development branch, not yet deployed |
 | Delivery | Hardened GitHub Actions/Bicep gates implemented on the development branch; integration, required deployment permissions and protected rollout remain outstanding |
@@ -54,8 +55,10 @@ Key Vault and leave authentication disabled until the
 [manual Entra checklist](./SETUP.md#manual-entra-checklist-owner-action) is completed and verified.
 Google and Apple federation follow the initial email sign-up/sign-in flow.
 
-Next: review/integrate the delivery changes, complete scoped deployment permissions and approve the
-dev rollout; then activate API-Football using a verified key and covered season.
+Execution order: finish/review the public migration first, then separately approve an Azure dev
+rollout; activate API-Football with a verified key/covered season independently of Entra.
+Do the owner Entra setup and full Next.js session integration later.
+See the [engineering-first sequence](./DELIVERY_PLAN.md#public-first-migration-execution-order).
 See [secure API-Football activation](./SETUP.md#secure-api-football-activation-independent-of-entra).
 Warm replicas and Standard availability tests add Azure costs. Monitoring notifications require an
 action group; without one, alerts are visible in Azure but no email or paging is configured.
@@ -78,7 +81,8 @@ The shared team badge displays downloaded crests in standings, Arsenal summaries
 teams without a downloaded crest retain a non-official monogram. Crests have empty alternative text
 because the adjacent team name supplies their accessible label. Original competition artwork remains
 in use; the Premier League lion/wordmark is available separately.
-Assets live in `src/afc-web/wwwroot/images`. The folder covers the 20 clubs
+Assets live in `src/afc-web/wwwroot/images`, with an attributed copy in
+`src/afc-web-next/public/images`. The folder covers the 20 clubs
 listed on the supplied [football-logos.cc page](https://football-logos.cc/england/english-premier-league/)
 and four additional clubs used by the synthetic demo table: Burnley, West Ham United,
 Leicester City, and Southampton.
@@ -93,7 +97,7 @@ Availability from these sources does not grant a license: club/league marks reta
 respective owners' rights, and use must remain within the applicable license.
 This is an independent fan demo, not an Arsenal FC product.
 
-Static Web Apps publishes `src/afc-web/wwwroot/staticwebapp.config.json` with the frontend.
+The **legacy rollback lane** on Static Web Apps publishes `src/afc-web/wwwroot/staticwebapp.config.json` with the frontend.
 Its navigation fallback enables direct competition and fixture links; API and asset requests are
 excluded. Configuration startup and page fetches have bounded waits and explicit retry states.
 No cached/stale-data fallback is claimed or implemented.
@@ -177,8 +181,10 @@ delivery service is operational.
 **App & runtime**
 
 - **C# / .NET 10**, **.NET Aspire** for local orchestration and service composition
-- **Blazor WebAssembly PWA** frontend on **Azure Static Web Apps** (installable, responsive; native
-  iOS deferred — see [ROADMAP.md](./ROADMAP.md))
+- **Next.js 16 / React / TypeScript / Node 24** public SSR candidate; non-root standalone container
+  prepared for **Azure Container Apps**, not deployed. See [ADR-0002](./docs/ADR/0002-public-nextjs-frontend.md).
+- **Blazor WebAssembly PWA** on **Azure Static Web Apps** remains the live/rollback lane;
+  native iOS stays deferred — see [ROADMAP.md](./ROADMAP.md)
 - **Azure Container Apps** for the Core API; **Azure Functions** planned for ingestion and scheduled AI jobs
 
 **Data & integration**
@@ -210,13 +216,18 @@ Use the **.NET 10 SDK** and **Node.js 24** (matching CI). See [SETUP.md](./SETUP
 environment prerequisites. Run locally:
 
 ```bash
+npm ci --ignore-scripts
 dotnet restore afc-demo.slnx
 dotnet run --project ./src/afc-apphost
 ```
 
-The Aspire AppHost serves the PWA at `http://localhost:5182` and the API at
+The Aspire AppHost starts Next.js at `http://localhost:5183` and the API at
 `http://localhost:5181`. It uses deterministic mock data by default and needs no key or cloud
-resource. In a separate terminal, run the application and delivery checks:
+resource. Public content is server rendered; sign-in is deliberately unavailable.
+For separate terminals, use `dotnet run --project src/afc-api` and `npm run dev:next`.
+The legacy frontend remains runnable with `dotnet run --project src/afc-web-host` on 5182.
+Run browser suites without an existing Aspire/API process so they control their own test servers.
+Application and delivery checks:
 
 ```bash
 dotnet build afc-demo.slnx --configuration Release
@@ -226,15 +237,24 @@ npx playwright install chromium
 npm run test:e2e
 npm run test:published
 npm run test:delivery
+npm run build:next
+npm run check:next
+npm run test:next:unit
+npm run test:next
+npm run test:next:production
+npm run test:next:container
 bash tests/scripts/configuration.test.sh
 bash tests/scripts/football-data.test.sh
 bash tests/scripts/infrastructure.test.sh
+bash tests/scripts/next-infrastructure.test.sh
 bash tests/scripts/smoke.test.sh
 npx --yes markdownlint-cli2
 ```
 
-The browser commands can start their own local API/frontend servers. Published-app tests exercise
-the release frontend, including recovery from transient deployment/API configuration failures.
+The browser commands start local API/frontend servers. Next.js tests use the real mock .NET API
+through a controllable SSR upstream. Container tests build/run Linux AMD64 images locally and
+remove their containers afterward; Docker is required and no Azure login occurs.
+`test:e2e` and `test:published` remain **legacy Blazor** checks, not Next.js acceptance.
 Infrastructure compilation and workflow validation are also part of shared CI; see
 [docs/CI_CD.md](./docs/CI_CD.md#1-validation-and-release-gates) for the full release gate.
 
@@ -257,8 +277,9 @@ afc-demo/
 │  ├─ afc-api/              # Core API and football data providers
 │  ├─ afc-apphost/          # local Aspire orchestration
 │  ├─ afc-domain/           # shared contracts
-│  ├─ afc-web/              # Blazor WebAssembly frontend
-│  └─ afc-web-host/         # local frontend host
+│  ├─ afc-web-next/         # public SSR candidate, Dockerfile and attributed assets
+│  ├─ afc-web/              # legacy Blazor frontend and shared migration CSS
+│  └─ afc-web-host/         # legacy local frontend host
 ├─ infra/                   # Bicep templates and dev/prod parameters
 ├─ scripts/
 │  ├─ setup-github.ps1      # branch protection and environment setup

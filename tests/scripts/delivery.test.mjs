@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { parse } from "yaml";
-import { analyzeWhatIf, publicConfiguration, requireReviewers, validateRun, verifyBundle } from "../../scripts/delivery.mjs";
+import { analyzeWhatIf, publicConfiguration, requireReviewers, validateNextRun, validateRun, verifyBundle, verifyNextRelease } from "../../scripts/delivery.mjs";
 
 const sha = "a".repeat(40);
 const image = `registry.azurecr.io/afc-api@sha256:${"b".repeat(64)}`;
@@ -16,6 +16,34 @@ const run = {
 const resourceId = "/subscriptions/test/resourceGroups/dev/providers/Microsoft.Web/staticSites/web";
 const template = { resources: [{ type: "Microsoft.Web/staticSites" }] };
 const emptyTemplate = { resources: [] };
+
+test("Next.js manifests bind both digests to the trusted registry, commit and source run", () => {
+  const manifest = {
+    version: 2, frontend: "nextjs", commit: sha, apiImage: image,
+    webImage: `registry.azurecr.io/afc-web-next@sha256:${"c".repeat(64)}`, runId: "123",
+  };
+  assert.equal(verifyNextRelease(manifest, sha, "registry.azurecr.io", "123"), manifest);
+  for (const patch of [
+    { version: 1 }, { frontend: "blazor" }, { commit: "d".repeat(40) }, { runId: "124" }, { runId: 123 },
+    { apiImage: image.replace("registry.", "foreign.") }, { webImage: image },
+    { webImage: "registry.azurecr.io/afc-web-next:latest" }, { webImage: undefined },
+    { webImage: manifest.webImage + "/extra" },
+  ]) assert.throws(() => verifyNextRelease({ ...manifest, ...patch }, sha, "registry.azurecr.io", "123"));
+  assert.throws(() => verifyNextRelease(manifest, sha, "foreign.azurecr.io", "123"));
+  assert.throws(() => verifyNextRelease(manifest, sha, "registryXazurecrXio", "123"));
+});
+
+test("Next.js and legacy release provenance cannot be interchanged", () => {
+  const next = { ...run, event: "workflow_dispatch", path: ".github/workflows/next-release.yml", id: 123 };
+  assert.doesNotThrow(() => validateNextRun(next, sha, "123"));
+  assert.throws(() => validateNextRun({ ...next, id: undefined }, sha, "undefined"));
+  assert.throws(() => validateRun(next, sha));
+  assert.throws(() => validateNextRun(run, sha, "123"));
+  for (const patch of [{ id: 124 }, { conclusion: "failure" }, { head_branch: "feature" },
+    { head_sha: "b".repeat(40) }, { status: "in_progress" }, { event: "pull_request" }]) {
+    assert.throws(() => validateNextRun({ ...next, ...patch }, sha, "123"));
+  }
+});
 
 test("only successful main-push dev runs can be promoted", () => {
   assert.doesNotThrow(() => validateRun(run, sha));
@@ -193,7 +221,7 @@ test("PR previews are protected, fork-excluded and drift never auto-applies", ()
 });
 
 test("all new delivery workflow actions are SHA pinned and credential permissions stay out of validation", () => {
-  for (const name of ["ci", "validation", "cd-dev", "cd-prod", "deploy", "infrastructure-preview"]) {
+  for (const name of ["ci", "validation", "cd-dev", "cd-prod", "deploy", "infrastructure-preview", "next-release"]) {
     const value = workflow(name);
     for (const job of Object.values(value.jobs)) {
       for (const step of job.steps ?? []) {
@@ -203,6 +231,28 @@ test("all new delivery workflow actions are SHA pinned and credential permission
   }
   assert.deepEqual(workflow("validation").permissions, { contents: "read" });
   assert.deepEqual(workflow("cd-dev").permissions, { contents: "read" });
+});
+
+test("Next.js candidate publication is opt-in, main-only, approval-protected and never deploys", () => {
+  const next = workflow("next-release");
+  assert.equal(next.on.workflow_dispatch.inputs.publish.default, false);
+  assert.equal(next.on.push, undefined);
+  assert.equal(next.jobs.publish.needs, "validation");
+  assert.equal(next.jobs.publish.if, "inputs.publish && github.ref == 'refs/heads/main'");
+  assert.equal(next.jobs.publish.environment, "next-release");
+  const steps = next.jobs.publish.steps;
+  assert.ok(steps.findIndex(step => step.run?.includes("delivery.mjs reviewers")) <
+    steps.findIndex(step => step.uses?.startsWith("azure/login@")));
+  assert.match(commands(next.jobs.publish), /SOURCE_REVISION=\$GITHUB_SHA/);
+  assert.match(commands(next.jobs.publish), /--write-enabled false --delete-enabled false/);
+  assert.match(commands(next.jobs.publish), /create-next/);
+  assert.doesNotMatch(JSON.stringify(next), /containerapp update|deployment group create|deploy.yml|verified-release/);
+  const validation = workflow("validation").jobs["next-web"];
+  assert.equal(validation.permissions, undefined);
+  assert.match(commands(validation), /test:next:unit/);
+  assert.match(commands(validation), /test:next:container/);
+  assert.match(commands(validation), /NEXT_TEST_PRODUCTION=1/);
+  assert.ok(!validation.steps.some(step => step.uses?.startsWith("azure/login@")));
 });
 
 test("repository setup never falls back to unprotected delivery environments", () => {

@@ -1,0 +1,78 @@
+name: Next.js release candidate (opt-in, no deployment)
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish two immutable candidate images after protected approval; does not deploy
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: next-release
+  cancel-in-progress: false
+
+jobs:
+  validation:
+    uses: ./.github/workflows/validation.yml
+
+  publish:
+    if: inputs.publish && github.ref == 'refs/heads/main'
+    needs: validation
+    runs-on: ubuntu-latest
+    environment: next-release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout validated source
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - name: Set up Node
+        uses: actions/setup-node@3235b876344d2a9aa001b8d1453c930bba69e610 # v3.9.1
+        with:
+          node-version: 24
+      - name: Require configured environment reviewers before cloud login
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/${GITHUB_REPOSITORY}/environments/next-release" > "$RUNNER_TEMP/next-environment.json"
+          node scripts/delivery.mjs reviewers "$RUNNER_TEMP/next-environment.json"
+      - name: Azure login (owner-provisioned candidate-publisher identity)
+        uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5 # v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Build once and lock both candidate images
+        env:
+          ACR_NAME: ${{ vars.ACR_NAME }}
+          ACR_LOGIN_SERVER: ${{ vars.ACR_LOGIN_SERVER }}
+        run: |
+          set -euo pipefail
+          test "$ACR_LOGIN_SERVER" = "$ACR_NAME.azurecr.io"
+          tag="${GITHUB_SHA}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          az acr build --registry "$ACR_NAME" --platform linux/amd64 \
+            --image "afc-api:$tag" --file src/afc-api/Dockerfile .
+          az acr build --registry "$ACR_NAME" --platform linux/amd64 \
+            --image "afc-web-next:$tag" --file src/afc-web-next/Dockerfile \
+            --build-arg "SOURCE_REVISION=$GITHUB_SHA" .
+          api_digest="$(az acr repository show --name "$ACR_NAME" --image "afc-api:$tag" --query digest --output tsv)"
+          web_digest="$(az acr repository show --name "$ACR_NAME" --image "afc-web-next:$tag" --query digest --output tsv)"
+          for repository in afc-api afc-web-next; do
+            az acr repository update --name "$ACR_NAME" --image "$repository:$tag" \
+              --write-enabled false --delete-enabled false --output none
+          done
+          mkdir -p artifacts/next-candidate
+          node scripts/delivery.mjs create-next artifacts/next-candidate "$GITHUB_SHA" \
+            "$ACR_LOGIN_SERVER/afc-api@$api_digest" "$ACR_LOGIN_SERVER/afc-web-next@$web_digest" \
+            "$GITHUB_RUN_ID" "$ACR_LOGIN_SERVER"
+      - name: Store candidate (not an accepted dev release)
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
+        with:
+          name: next-candidate
+          path: artifacts/next-candidate
+          retention-days: 90
+          if-no-files-found: error

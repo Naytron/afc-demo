@@ -31,6 +31,32 @@ export function verifyBundle(directory, expectedSha) {
   return manifest;
 }
 
+export function verifyNextRelease(manifest, expectedSha, registry, runId) {
+  if (!/^[a-z0-9]+\.azurecr\.io$/.test(registry) ||
+      manifest.version !== 2 || manifest.frontend !== "nextjs" ||
+      !shaPattern.test(expectedSha) || manifest.commit !== expectedSha ||
+      typeof manifest.runId !== "string" || !/^[1-9][0-9]*$/.test(manifest.runId) || manifest.runId !== runId) {
+    throw new Error("Invalid Next.js release provenance.");
+  }
+  for (const [field, repository] of [["apiImage", "afc-api"], ["webImage", "afc-web-next"]]) {
+    const prefix = `${registry}/${repository}@sha256:`;
+    if (typeof manifest[field] !== "string" || !manifest[field].startsWith(prefix) ||
+        !digestPattern.test(manifest[field].slice(prefix.length))) {
+      throw new Error(`Invalid immutable ${field} or unexpected registry.`);
+    }
+  }
+  return manifest;
+}
+
+export function validateNextRun(run, expectedSha, runId) {
+  if (run.event !== "workflow_dispatch" || run.head_branch !== "main" ||
+      run.path !== ".github/workflows/next-release.yml" ||
+      !shaPattern.test(expectedSha) || !/^[1-9][0-9]*$/.test(runId) || run.head_sha !== expectedSha ||
+      String(run.id) !== runId || run.status !== "completed" || run.conclusion !== "success") {
+    throw new Error("Next.js release must come from the exact successful main-branch next-release run.");
+  }
+}
+
 function canonical(value) {
   if (Array.isArray(value)) return value.map(canonical);
   if (value && typeof value === "object") {
@@ -127,6 +153,19 @@ export function publicConfiguration(apiUrl) {
 
 function main([command, ...args]) {
   switch (command) {
+    case "create-next": {
+      const [directory, commit, apiImage, webImage, runId, registry] = args;
+      const manifest = verifyNextRelease({ version: 2, frontend: "nextjs", commit, apiImage, webImage, runId },
+        commit, registry, runId);
+      writeFileSync(join(directory, "release.json"), JSON.stringify(manifest, null, 2));
+      break;
+    }
+    case "verify-next":
+      console.log(JSON.stringify(verifyNextRelease(readJson(join(args[0], "release.json")), args[1], args[2], args[3])));
+      break;
+    case "verify-next-run":
+      validateNextRun(readJson(args[0]), args[1], args[2]);
+      break;
     case "verify-run":
       validateRun(readJson(args[0]), args[1]);
       break;

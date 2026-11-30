@@ -4,6 +4,28 @@ A **staged**, test‑driven delivery plan. Each stage has an **exit criteria / c
 **green and demoable** before the next stage begins. Infrastructure and features are introduced only
 when the stage requires them.
 
+The numbered stages below preserve historical scope; they are not a requirement to wait for
+manual identity setup before finishing anonymous engineering work.
+
+## Public-first migration execution order
+
+| Order | Work | State / gate |
+| --- | --- | --- |
+| A | Next.js anonymous dashboard, competitions and matches; keep .NET API | Implemented on the development branch |
+| B | SEO/mobile/accessibility parity, dev/production browser checks, standalone Linux container | Locally verified; not cloud performance evidence |
+| C | Two-image release contract, cloud-free CI, separate Azure templates and updated instructions | Prepared; not deployed |
+| D | Dev rollout on generated ACA hostname, deployment acceptance and protected promotion wiring | Later owner approvals, scoped OIDC/RBAC and private reviewed what-if |
+| E | Real football provider activation | Later owner Key Vault secret and verified competition/season coverage; independent of identity |
+| F | Entra setup, then full Next.js server-session/BFF integration and account isolation checks | Later owner tenant, Web registration, flow, delegated consent and actual token verification |
+| Later | Domain/DNS, social federation, push, ratings/news/search and native iOS | Their service/ownership prerequisites; no broad mocked scaffolding now |
+
+Stages 0-9 and flag names do not change. Stage 3 is **not complete** because it is deferred.
+The `lineup-notification` default flag does not mean notification delivery exists.
+Keep Blazor/SWA and its strict v1 release lane for rollback; do not transfer/delete its hostname
+or treat the Next.js candidate as deployed. No cloud changes or purchases are part of A-C.
+See [ADR-0002](./docs/ADR/0002-public-nextjs-frontend.md) and
+[Next.js delivery gates](./docs/CI_CD.md#nextjs-candidate-lane-not-a-deployment).
+
 Legend: ☐ = to do · ✅ = done. Update the checkboxes as work completes and mirror notable changes in
 [CHANGELOG.md](./CHANGELOG.md).
 
@@ -101,7 +123,7 @@ timeline
 - ☐ Microsoft Entra External ID tenant and sign-up/sign-in user flow (owner must create/own the
   tenant); Google and Apple federation are documented; X is not a documented built-in provider and
   needs a separately selected supported integration
-- ✅ OIDC sign-in, return path, account menu and preference UI are wired; sign-in stays disabled until
+- ✅ **Legacy Blazor** OIDC sign-in, return path, account menu and preference UI are wired; sign-in stays disabled until
   HTTPS authority and exact metadata issuer, client, audience and delegated API scope are configured.
 - ✅ Cosmos DB `users` container, per-user data-plane role, and Key Vault provisioned in **dev**;
   run `infra/accounts.bicep` for each environment. Live sign-in and preference persistence remain
@@ -110,6 +132,8 @@ timeline
   anonymous Trophy access remains open.
 - ✅ API authorization, opt-in isolation/revocation, and anonymous UI have automated tests. Live
   social-provider e2e and Cosmos-emulator integration are still outstanding.
+- ☐ Next.js server-session/BFF integration, CSRF/logout/token lifecycle and real `iss`/`sub` continuity
+  verification; implement only after owner setup. Next.js account controls remain unavailable.
 - **Exit:** a user can create/sign in via each configured social IdP and their opt-in persists in
   Cosmos. **Stage 3 is in progress**, not release-complete.
 

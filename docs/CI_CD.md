@@ -5,6 +5,89 @@ once, accepts it in dev, and promotes the same artifacts to production. Terrafor
 These controls are repository implementation; environment/RBAC setup must be completed before the
 new workflows can deploy. Nothing here authorizes an automatic PR merge.
 
+## Next.js candidate lane (not a deployment)
+
+The public migration adds a separate lane; **all existing `cd-dev`/`deploy`/`cd-prod`, SWA preview,
+`smoke.sh`, `test:e2e` and `test:published` contracts below remain legacy Blazor/v1**.
+Do not pass a Next.js image to those workflows or weaken their WASM checks.
+
+Shared `validation.yml` now also builds/lints/type-checks Next.js, runs contract/reliability tests,
+development and production-standalone browser journeys, and builds/runs Linux AMD64 containers.
+This job has read-only repository permissions and no Azure login. SSR faults are injected with a
+local HTTP upstream in front of the actual .NET mock API, not browser-only interception.
+Keep the deployed Blazor nightly lane visible; a passing local Next.js suite does not repair or
+replace a failing deployed nightly run.
+
+`next-release.yml` is **manual only**, `publish=false` by default, and never deploys anything.
+Its optional main-only publisher requires successful shared validation, a protected `next-release`
+environment **with required reviewers**, and owner-provisioned OIDC/ACR build permissions.
+It checks reviewers before Azure login, builds both API/frontend images for Linux AMD64, embeds
+the source SHA in the frontend, locks both tags and emits `next-candidate/release.json`.
+No candidate workflow has been invoked as part of this migration.
+
+The v2 manifest has `version: 2`, `frontend: "nextjs"`, `commit`, `runId`, `apiImage` and `webImage`.
+Both images must be digests in the exact trusted ACR and expected repositories. It contains no
+WASM checksum. Before a future rollout, bind it to a successful exact main-branch source run:
+
+```bash
+# Files are from the same trusted run; use real values, not the illustrative placeholders.
+node scripts/delivery.mjs verify-next-run source-run.json "$SOURCE_SHA" "$SOURCE_RUN"
+node scripts/delivery.mjs verify-next artifacts/next-candidate "$SOURCE_SHA" "$ACR_LOGIN_SERVER" "$SOURCE_RUN"
+```
+
+`next-candidate` is **not** `verified-release`: no Azure readiness or deployed acceptance has run.
+The later protected Next.js deploy/accept/promote workflow must deploy the exact two digests,
+check latest-ready revisions and actual running image values, then run
+`node scripts/smoke-next.mjs "$SITE_ORIGIN" "$API_BASE_URL" "$SOURCE_SHA"` and deployed public
+journeys before declaring dev acceptance. The smoke checks actual server-rendered competition
+links, API/process health, build-embedded revision and real 404s; it cannot itself attest the ARM
+running image. Production must consume retained dev-accepted digests, never rebuild. Implement
+that integration during the separately approved Azure activation stage, not by reusing legacy
+acceptance or changing `SOURCE_REVISION` on a running old image.
+
+### Next.js Azure preparation and owner gate
+
+The following code is compiled/mock-tested only; **no deployment, what-if, bootstrap or role grant
+against live Azure was performed**:
+
+1. `infra/next-web-identity.bicep`: bootstrap the stable frontend UAMI, without assuming a principal
+   exists in advance.
+2. `infra/next-web-access.bicep`: registry-scoped AcrPull using that resolved principal and the shared
+   registry-only module. Adopt an existing exact assignment GUID; reject duplicates.
+3. `infra/next-web.bicep`: frontend Container App alongside the existing API/environment, runtime
+   origins, warm replica, separate process probes and an SSR-content availability test/alert.
+   SWA and API monitoring remain intact.
+
+The owner must first configure the protected publisher environment and narrowly scoped OIDC/RBAC.
+The new environment needs `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`,
+`ACR_NAME` and `ACR_LOGIN_SERVER`; do not grant it application-deploy or role-assignment rights
+just to publish candidates. Any future apply identity needs its own reviewed resource-scoped
+permissions and protected environment. Existing preview/apply wrappers target the **legacy**
+template and are not an automatic Next.js apply path.
+
+`scripts/next-infrastructure-parameters.sh` performs reads only, requires an explicit
+`AZURE_SUBSCRIPTION_ID`, resolves an existing identity, adopts AcrPull GUIDs and preserves the
+current frontend image during infrastructure changes. On a first image deployment it requires a
+pinned `NEXT_WEB_IMAGE`. It does not create identities, roles, keys or containers.
+`scripts/preview-next-infrastructure.sh <dev|prod> <identity|access|web> <private-output>` compiles
+the selected template, uses **Provider** what-if validation, and invokes the unchanged conservative
+coverage/fingerprint classifier. It requires `RESOURCE_OWNER`, `COST_CENTER`, and for access/web
+`ACR_RESOURCE_ID`. Run only in an owner-approved private review context after permissions are ready.
+`INDEXING_ENABLED` defaults to `false`; an explicit `true` is honored by the template only in
+production, and football page metadata still requires non-demo source data.
+Never upload its raw template/parameters/plan to this public repository's artifacts or logs.
+
+Reproduce the exact preview privately for review; before any later approved apply, regenerate and
+compare fingerprints and fail closed on changed/incomplete/ignored managed resources. Bootstrap,
+registry access and image deployment are separate approval steps because the stable principal must
+be known before registry preview. Cloud acceptance and permissions remain unverified until phase D.
+
+The new generated ACA hostname requires no domain purchase but cannot inherit the old SWA default
+hostname. Retain the old app and explicit rollback links. Warm API/frontend replicas and Standard
+availability tests incur ongoing cost after deployment. Without an `ALERT_ACTION_GROUP_ID`, alerts
+are visible in Azure but no email/paging is sent. Customer Entra and real football credentials
+are independent later activation gates; see [owner instructions](../SETUP.md#manual-entra-checklist-owner-action).
+
 ## 1. Validation and release gates
 
 | Workflow | Trigger | Responsibility |
@@ -19,12 +102,13 @@ new workflows can deploy. Nothing here authorizes an automatic PR merge.
 | `manual-test.yml` | Manual dispatch | Existing ad-hoc smoke/API/browser harness |
 | `docs-lint.yml` | Documentation changes | Supplementary Markdown lint |
 
-Dev deployment has a direct dependency on both shared validation jobs, not a race with independent
+Dev deployment has a direct dependency on all shared validation jobs, not a race with independent
 CI or a `workflow_run` that might select another commit. Any failed, cancelled or skipped validation
 prevents a release build. Production additionally verifies the source run event, workflow path,
 main branch, exact SHA, successful conclusion and membership in main history.
 
-Configure main protection to require `CI validation / build-test` and `CI validation / e2e`.
+Configure main protection to require `CI validation / build-test`, `CI validation / e2e`, and the
+displayed Next.js candidate job context.
 Check the actual displayed contexts on the first PR before updating protection if GitHub naming
 changes. Documentation lint is included in the always-running shared validation gate, avoiding a
 required path-filtered check that never starts.
@@ -204,14 +288,24 @@ are no longer created imperatively in application deployment steps.
 ```bash
 npm ci
 npm run test:delivery
+npm run build:next
+npm run check:next
+npm run test:next:unit
+npm run test:next
+npm run test:next:production
+npm run test:next:container
 bash tests/scripts/configuration.test.sh
 bash tests/scripts/infrastructure.test.sh
+bash tests/scripts/next-infrastructure.test.sh
 bash tests/scripts/smoke.test.sh
 dotnet build afc-demo.slnx --configuration Release
 dotnet test afc-demo.slnx --configuration Release --no-build
 npm run test:e2e
 npm run test:published
 az bicep build --file infra/main.bicep
+az bicep build --file infra/next-web-identity.bicep
+az bicep build --file infra/next-web-access.bicep
+az bicep build --file infra/next-web.bicep
 az bicep build-params --file infra/params.dev.bicepparam
 az bicep build-params --file infra/params.prod.bicepparam
 npx --yes markdownlint-cli2

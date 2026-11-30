@@ -8,6 +8,19 @@ All notable changes to this project are documented here. The format is based on
 
 ### Added
 
+- Public-first Next.js App Router migration candidate: anonymous SSR home, competition and match
+  routes, explicit source/error/empty states, attributed crests and mobile/keyboard/timezone parity.
+  Route metadata, trusted canonicals, robots and provider-derived sitemap support default to
+  non-indexable demo deployments. Sign-in/session/BFF work is deliberately deferred, not simulated.
+- Node 24 npm workspace and non-root Linux AMD64 standalone container, bounded validated API reads,
+  W3C correlation/failure logs, production revision marker and API-independent readiness.
+  Added SSR fault-injection/browser, contract/retry/cancellation and real-container checks.
+- Explicit v2 two-image release manifests and opt-in protected candidate publication, cloud-free
+  Next.js CI, separate frontend identity/access/Container App Bicep, read-only private previews and
+  mocked bootstrap/adoption checks. Legacy SWA/v1 deployment and tests are preserved.
+- ADR-0002 and engineering-first delivery order: public code/verification/preparation first;
+  Azure rollout, provider credentials and Entra setup/session integration remain separate later gates.
+  No migration deployment, identity activation, provider activation or domain changes performed.
 - Dashboard startup hardening: bounded transient retries for public JSON reads, a warm API replica
   in both environments, distinct startup/readiness/liveness probes, and external public-configuration
   availability tests/alerts. Release smoke checks verify both API configuration and the frontend's

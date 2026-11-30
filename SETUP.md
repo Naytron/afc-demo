@@ -14,8 +14,8 @@ is below. Sign-in can stay disabled while the public football API is developed a
 | --- | --- | --- |
 | **.NET SDK** (latest LTS) | Build/run C# app + Aspire | `dotnet --info` to verify |
 | **.NET Aspire packages** | Local orchestration | Restored from NuGet with the solution |
-| **Docker Desktop** | Containers + Cosmos emulator | Required when a later stage adds container resources |
-| **Node.js LTS** | Playwright e2e / tooling | For test tooling |
+| **Docker Desktop** | Production-container verification; later Cosmos emulator | Required for `test:next:container`, not ordinary mock development |
+| **Node.js 24 LTS** | Next.js and Playwright | Matches the pinned workspace and CI |
 | **Azure CLI** | Cloud interaction | `az login` |
 | **Bicep CLI** | IaC (Stage 2+) | `az bicep install` |
 | **GitHub CLI** (optional) | Repo/workflow ops | `gh auth login` |
@@ -27,13 +27,35 @@ is below. Sign-in can stay disabled while the public football API is developed a
 ## 2. Run locally (Stage 1+)
 
 ```bash
-# from the repo root once app code exists
-dotnet restore
+# from the repo root; no Azure login, tenant, provider key or domain required
+npm ci --ignore-scripts
+dotnet restore afc-demo.slnx
 dotnet run --project ./src/afc-apphost      # .NET Aspire AppHost
 ```
 
-The Aspire dashboard shows the composed resources (web PWA, Core API, optional Cosmos emulator). Open
-the web endpoint it prints to view the **Trophy** home screen.
+The Aspire dashboard composes Next.js on <http://localhost:5183> and the .NET API on
+<http://localhost:5181>. Keep sign-in unavailable. For separate terminals, use
+`dotnet run --project src/afc-api` and `npm run dev:next`.
+The legacy Blazor rollback/reference host still runs with `dotnet run --project src/afc-web-host`
+on 5182; it is no longer the default Aspire frontend.
+
+For local production execution, run `npm run build:next`, then
+`API_BASE_URL=http://localhost:5181 SITE_ORIGIN=http://localhost:5183 PORT=5183 npm run start:next`.
+The build is environment-neutral. The root build command stages public/static assets into the
+monorepo standalone output; do not substitute `next start` for the standalone server.
+
+| Server runtime setting | Ownership / default |
+| --- | --- |
+| `API_BASE_URL` | Existing .NET API origin; local default 5181, required in production |
+| `SITE_ORIGIN` | Trusted public origin for canonical/SEO URLs; local default 5183, required in production |
+| `APP_ENVIRONMENT` | Hosting environment label; `prod` is necessary but insufficient for indexing |
+| `INDEXING_ENABLED` | Explicit opt-in `true`; otherwise noindex, including the prepared Azure template |
+
+Origins require HTTPS except HTTP loopback for local/container verification. Do not set browser
+`NEXT_PUBLIC_*` API URLs, use request Host for canonicals, or put credentials in these values.
+Invalid production origins make `/health` return 503. An unavailable upstream does **not** make
+the frontend process unready; football pages show explicit errors and retry while monitoring
+checks actual SSR football content. Provider/demo metadata additionally prevents demo-page indexing.
 
 ### Configuration & secrets (local)
 
@@ -50,9 +72,20 @@ the web endpoint it prints to view the **Trophy** home screen.
 ### Tests
 
 ```bash
-dotnet test                       # unit + component
-npx playwright test               # e2e (against the local Aspire run or a preview URL)
+dotnet test
+npx playwright install chromium
+npm run build:next
+npm run check:next
+npm run test:next:unit
+npm run test:next
+npm run test:next:production
+npm run test:next:container
 ```
+
+Stop an existing Aspire/API run before browser suites, which launch their own services.
+Legacy regression lanes remain `npm run test:e2e` and `npm run test:published`.
+Container tests require Docker, build Linux AMD64 locally, and clean up their specific containers.
+No tests activate Entra, call the real provider, create Azure resources or purchase a domain.
 
 ---
 
@@ -122,7 +155,24 @@ Configuration feature flags as the immediate kill switch for a flag-controlled c
 
 ### Manual Entra checklist (owner action)
 
-Leave `Authentication:Enabled=false` while completing these steps. No client secret belongs in the SPA.
+**Deferred until the public migration and separately approved rollout are ready.**
+Leave `Authentication:Enabled=false`. The API foundation remains, but the Next.js candidate has
+**no session/BFF integration** and never enables sign-in merely because the API flag changes.
+No client secret belongs in the SPA or browser bundle.
+
+For the **later Next.js implementation**, select the actual Web host and an External ID-compatible,
+maintained server auth library first. Configure a **Web/confidential client**, exact callbacks/logout
+URLs, user-flow association and delegated API permission/consent. Do not reuse the SPA callback
+paths below unless the chosen implementation explicitly uses them.
+Keep the API audience as the **API** client ID, not the web client ID.
+Then implement secure server sessions, CSRF defenses, token renewal/storage and complete logout,
+keeping confidential credentials in server-side secret storage. Validate real delegated API access
+tokens and Cosmos isolation before enabling accounts. Cosmos IDs use `iss` plus `sub`; subjects can
+be application-specific, so verify continuity using actual API access tokens and never link by email.
+See [ADR-0002](./docs/ADR/0002-public-nextjs-frontend.md).
+
+**Retained legacy Blazor SPA checklist:** the existing `configure-identity.sh` contract and
+`/authentication/*-callback` routes below belong to that lane. They do not configure Next.js sessions.
 
 - Stage 3 sign-in (new projects): create a **Microsoft Entra External ID external tenant** in the
   Microsoft Entra admin center. The application owner must own the tenant and its provider accounts;
