@@ -3,32 +3,62 @@
   All GitHub/Azure resource names use kebab-case.
 -->
 
-# AFC Demo — Arsenal Fan App
+# AFC Trophy — Arsenal Fan Dashboard
 
-> A reference/demo application for showcasing **Azure** and **Azure AI** technologies end‑to‑end,
-> built as an Arsenal Football Club (AFC) fan experience for **web and mobile (iOS)**.
+> An independent Arsenal fan dashboard built with **Blazor** and **Azure**, with a staged roadmap
+> for accounts, live football data and grounded AI features. This is a demo, not an official Arsenal FC product.
+
+[![CI](https://github.com/Naytron/afc-demo/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/Naytron/afc-demo/actions/workflows/ci.yml?query=branch%3Amain)
+[![Browser tests](https://github.com/Naytron/afc-demo/actions/workflows/e2e.yml/badge.svg?branch=main)](https://github.com/Naytron/afc-demo/actions/workflows/e2e.yml?query=branch%3Amain)
+[![Dev deployment](https://github.com/Naytron/afc-demo/actions/workflows/cd-dev.yml/badge.svg?branch=main)](https://github.com/Naytron/afc-demo/actions/workflows/cd-dev.yml?query=branch%3Amain)
 
 [![Stage](https://img.shields.io/badge/stage-3%20·%20accounts%20in%20progress-blue)](./DELIVERY_PLAN.md)
+[![Dev data: synthetic](https://img.shields.io/badge/dev_data-synthetic-orange)](#current-status)
+[![Identity: setup pending](https://img.shields.io/badge/identity-setup_pending-yellow)](./SETUP.md#manual-entra-checklist-owner-action)
 [![Well-Architected](https://img.shields.io/badge/Azure-Well--Architected-0078D4)](./ARCHITECTURE.md)
 [![License](https://img.shields.io/badge/license-MIT-green)](#license)
+
+Workflow badges track **main**, not this development branch or site uptime. Stage/data/identity
+badges describe the status snapshot below; they are not live probes.
 
 ---
 
 ## What this is
 
-`afc-demo` is a **staged, testable** reference application. It is delivered as a specification
-package first (this repository), then built in numbered stages where **each stage keeps a
-green/testable baseline** and introduces cloud infrastructure and features **only when they are
-needed** — not all up front.
+`afc-demo` is the repository for **AFC Trophy**, a running reference application with supporting
+architecture and delivery documentation. Development proceeds in numbered, independently testable
+stages, introducing cloud infrastructure and features **only when they are needed**.
 
 The app itself is an Arsenal fan site: a clean "Trophy" home screen showing the next/live fixture and
 Arsenal's standing in each competition, with progressively richer, AI‑powered features gated behind
 feature flags.
 
-> **Stages 1–2 are deployed; Stage 3 is in progress.** The dev stack includes seeded App
-> Configuration values, a Cosmos user-profile container, and Key Vault. OIDC sign-in and account
-> preferences are implemented but stay disabled until a customer identity tenant, app registrations
-> and an email sign-up/sign-in flow are configured and verified. Google and Apple follow afterward.
+### Current status
+
+**Status snapshot: 30 November 2026.** [Open the dev site](https://polite-cliff-0bacb2d0f.6.azurestaticapps.net/).
+The public API was checked for disabled authentication and synthetic-data metadata on this date.
+Repository implementation is not proof of deployment or a passing main-branch workflow.
+
+| Area | Current position |
+| --- | --- |
+| Dashboard | Stages 1–2 deployed to dev; fixtures, competition views and match details use synthetic data |
+| Accounts — Stage 3 | OIDC and preferences implemented; sign-in disabled pending manual Entra setup and end-to-end verification |
+| Football API — Stage 4 foundation | Premier League adapter and secure activation script implemented; real provider activation and live checks outstanding |
+| Reliability | Bounded public-read retries, warm-replica configuration, startup/readiness probes and external monitoring implemented on the development branch, not yet deployed |
+| Delivery | Hardened GitHub Actions/Bicep gates implemented on the development branch; integration, required deployment permissions and protected rollout remain outstanding |
+| Production and later stages | Production application stack not bootstrapped; event ingestion, push delivery and AI features remain planned |
+
+The dev stack includes seeded **Azure App Configuration**, a Cosmos user-profile container and
+Key Vault. Public football data can be enabled independently of sign-in. Keep API credentials in
+Key Vault and leave authentication disabled until the
+[manual Entra checklist](./SETUP.md#manual-entra-checklist-owner-action) is completed and verified.
+Google and Apple federation follow the initial email sign-up/sign-in flow.
+
+Next: review/integrate the delivery changes, complete scoped deployment permissions and approve the
+dev rollout; then activate API-Football using a verified key and covered season.
+See [secure API-Football activation](./SETUP.md#secure-api-football-activation-independent-of-entra).
+Warm replicas and Standard availability tests add Azure costs. Monitoring notifications require an
+action group; without one, alerts are visible in Azure but no email or paging is configured.
 
 ### Fan experience and demo data
 
@@ -139,27 +169,27 @@ still need an end-to-end check before enabling real data in dev.
 | Search | Flagged OFF | 7 | AI Search across fixtures, results, ratings, and stats |
 | Premium account tier | Flagged OFF | Future | Unlocks additional features (post‑MVP) |
 
-All features are hidden behind **feature flags** except the two default‑ON features above.
+Feature flags control staged rollout; a flag being ON does not mean its backing integration or
+delivery service is operational.
 
 ## Technology stack
 
 **App & runtime**
 
-- **C#** / .NET, **.NET Aspire** for local orchestration and service composition
+- **C# / .NET 10**, **.NET Aspire** for local orchestration and service composition
 - **Blazor WebAssembly PWA** frontend on **Azure Static Web Apps** (installable, responsive; native
   iOS deferred — see [ROADMAP.md](./ROADMAP.md))
-- **Azure Functions** (data ingestion, scheduled AI jobs) and **Azure Container Apps** (long‑running
-  / stateful services) — containers where they make sense
+- **Azure Container Apps** for the Core API; **Azure Functions** planned for ingestion and scheduled AI jobs
 
 **Data & integration**
 
 - **Azure Cosmos DB** (user profiles, ratings, aggregated content)
-- **Azure Event Hubs** (fixture/lineup event stream)
+- **Azure Event Hubs** (planned Stage 4 fixture/lineup event stream)
 - **Azure API Management** (API gateway, governance, rate limiting) — introduced Stage 8
 - 3rd‑party football data via an `IFootballDataProvider` abstraction (**football-data.org** →
   **API-Football**, see the [ADR](./docs/ADR/0001-football-data-provider.md))
 
-**AI**
+**AI — planned for Stages 5–7**
 
 - **Microsoft Foundry** (model hosting/inference) + **Semantic Kernel** (agents, skills/functions)
 - **Azure AI Search** (retrieval)
@@ -167,29 +197,46 @@ All features are hidden behind **feature flags** except the two default‑ON fea
 **Platform & delivery**
 
 - **Azure AI Well‑Architected Framework** alignment across all 5 pillars
-- **3 subscriptions**: `platform`, `dev`, `prod`; single US region to start (**East US 2** suggested)
+- **Target topology:** `platform`, `dev`, `prod` subscriptions; East US 2 to start.
+  This is the intended separation, not a claim that all environments are provisioned.
 - **Feature flags** via Azure App Configuration + `Microsoft.FeatureManagement`
-- **GitHub Enterprise**: runner groups, environments, CI + manual + e2e workflows, agentic features
+- **Bicep** infrastructure as code; Terraform is not used
+- **GitHub Actions** for validation, infrastructure previews and approval-gated deployments;
+  see [delivery setup and permissions](./docs/CI_CD.md)
 
 ## Quickstart
 
-Run the Stage 1 local baseline:
+Use the **.NET 10 SDK** and **Node.js 24** (matching CI). See [SETUP.md](./SETUP.md) for Aspire and
+environment prerequisites. Run locally:
 
 ```bash
-dotnet restore
+dotnet restore afc-demo.slnx
 dotnet run --project ./src/afc-apphost
 ```
 
 The Aspire AppHost serves the PWA at `http://localhost:5182` and the API at
 `http://localhost:5181`. It uses deterministic mock data by default and needs no key or cloud
-resource. Run the validation suite with:
+resource. In a separate terminal, run the application and delivery checks:
 
 ```bash
-dotnet test -c Release
-npm ci
+dotnet build afc-demo.slnx --configuration Release
+dotnet test afc-demo.slnx --configuration Release --no-build
+npm ci --ignore-scripts
 npx playwright install chromium
 npm run test:e2e
+npm run test:published
+npm run test:delivery
+bash tests/scripts/configuration.test.sh
+bash tests/scripts/football-data.test.sh
+bash tests/scripts/infrastructure.test.sh
+bash tests/scripts/smoke.test.sh
+npx --yes markdownlint-cli2
 ```
+
+The browser commands can start their own local API/frontend servers. Published-app tests exercise
+the release frontend, including recovery from transient deployment/API configuration failures.
+Infrastructure compilation and workflow validation are also part of shared CI; see
+[docs/CI_CD.md](./docs/CI_CD.md#1-validation-and-release-gates) for the full release gate.
 
 Read [docs/EXECUTION_PLAYBOOK.md](./docs/EXECUTION_PLAYBOOK.md) for the per-stage build loop and
 [docs/STAGE_PROMPTS.md](./docs/STAGE_PROMPTS.md) for Stages 2–9.
@@ -205,9 +252,20 @@ afc-demo/
 ├─ .github/
 │  ├─ PULL_REQUEST_TEMPLATE.md
 │  ├─ CODEOWNERS
-│  └─ workflows/             # docs-lint now; CI / CD / manual / e2e added per stage
+│  └─ workflows/             # shared validation, dev/prod CD, previews, docs and browser checks
+├─ src/
+│  ├─ afc-api/              # Core API and football data providers
+│  ├─ afc-apphost/          # local Aspire orchestration
+│  ├─ afc-domain/           # shared contracts
+│  ├─ afc-web/              # Blazor WebAssembly frontend
+│  └─ afc-web-host/         # local frontend host
+├─ infra/                   # Bicep templates and dev/prod parameters
 ├─ scripts/
-│  └─ setup-github.ps1       # applies branch protection, environments, runner group
+│  ├─ setup-github.ps1      # branch protection and environment setup
+│  ├─ configure-*.sh       # App Configuration, identity and secure provider activation
+│  ├─ *infrastructure*.sh  # compiled previews and fingerprint-checked apply
+│  └─ smoke.sh             # release marker, configuration and health acceptance
+├─ tests/                   # .NET unit/component/API, Playwright and delivery-script tests
 └─ docs/
    ├─ EXECUTION_PLAYBOOK.md  # per‑stage build loop + test gates
    ├─ STAGE_PROMPTS.md       # kickoff prompt per stage (2–9)
@@ -228,5 +286,9 @@ afc-demo/
 
 ## License
 
-MIT (demo/reference use). Arsenal FC trademarks, crests, and imagery are property of their respective
-owners and are **not** included; this demo uses generic silhouettes/placeholders only.
+MIT (demo/reference use) for project code. Included third-party club crests and league artwork
+retain their respective owners' rights and are not covered by the project's code license.
+See [asset sources and hashes](./src/afc-web/wwwroot/images/sources.json) and the attribution notes
+above; availability of an asset does not grant permission to use it.
+Original illustrations and fallback monograms are also used. This independent demo is not
+affiliated with or endorsed by Arsenal FC or the leagues represented.
