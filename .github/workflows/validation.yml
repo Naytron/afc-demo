@@ -1,0 +1,118 @@
+name: validation
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - name: Set up .NET
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
+        with:
+          dotnet-version: '10.0.x'
+      - name: Set up Node
+        uses: actions/setup-node@3235b876344d2a9aa001b8d1453c930bba69e610 # v3.9.1
+        with:
+          node-version: 24
+      - name: Build and unit/component tests
+        run: |
+          dotnet build afc-demo.slnx --configuration Release
+          dotnet test afc-demo.slnx --configuration Release --no-build
+      - name: Delivery and configuration regression tests
+        run: |
+          npm ci --ignore-scripts
+          npm run test:delivery
+          bash tests/scripts/configuration.test.sh
+          bash tests/scripts/football-data.test.sh
+          bash tests/scripts/infrastructure.test.sh
+          bash tests/scripts/next-infrastructure.test.sh
+          bash tests/scripts/smoke.test.sh
+      - name: Compile infrastructure and environment parameters
+        run: |
+          az bicep build --file infra/main.bicep
+          az bicep build --file infra/accounts.bicep
+          az bicep build --file infra/registry-access.bicep
+          az bicep build --file infra/next-web-identity.bicep
+          az bicep build --file infra/next-web-access.bicep
+          az bicep build --file infra/next-web.bicep
+          az bicep build-params --file infra/params.dev.bicepparam
+          az bicep build-params --file infra/params.prod.bicepparam
+      - name: Lint documentation
+        run: npx --yes markdownlint-cli2
+      - name: Validate GitHub Actions semantics
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 -shellcheck=""
+
+  next-web:
+    name: Next.js candidate (no Azure credentials)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - name: Set up .NET
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
+        with:
+          dotnet-version: '10.0.x'
+      - name: Set up Node
+        uses: actions/setup-node@3235b876344d2a9aa001b8d1453c930bba69e610 # v3.9.1
+        with:
+          node-version: 24
+          cache: npm
+      - name: Restore dependencies
+        run: |
+          npm ci --ignore-scripts
+          npx playwright install --with-deps chromium
+      - name: Production build, type-check, lint and contract tests
+        run: |
+          npm run build:next
+          npm run check:next
+          npm run test:next:unit
+      - name: Production standalone and development browser journeys
+        run: |
+          APP_ENVIRONMENT=prod INDEXING_ENABLED=true NEXT_TEST_PRODUCTION=1 npx playwright test --config playwright.next.config.ts
+          npm run test:next
+      - name: Linux AMD64 container and runtime-neutral smoke
+        run: npm run test:next:container
+      - name: Browser failure evidence
+        if: failure()
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
+        with:
+          name: next-playwright-${{ github.run_attempt }}
+          path: test-results
+          retention-days: 7
+
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - name: Set up .NET
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
+        with:
+          dotnet-version: '10.0.x'
+      - name: Set up Node
+        uses: actions/setup-node@3235b876344d2a9aa001b8d1453c930bba69e610 # v3.9.1
+        with:
+          node-version: 24
+          cache: npm
+      - name: Restore dependencies
+        run: |
+          dotnet restore afc-demo.slnx
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: Local browser journeys
+        run: |
+          npm run test:e2e
+          npm run test:published
+      - name: Upload browser evidence
+        if: always()
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
+        with:
+          name: local-playwright-${{ github.run_attempt }}
+          path: playwright-report
+          retention-days: 7

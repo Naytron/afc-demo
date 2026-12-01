@@ -6,8 +6,72 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.1.0-next.1] - 2026-11-30
+
+Initial named **source candidate**, not an Azure release. Acceptance tags and deployment records
+are created only after the protected Next.js dev rollout succeeds.
+
+### Delivery and migration corrections
+
+- Updated the local Aspire SDK/AppHost to patched 13.6.5 after clean CI restores identified
+  GHSA-f7vh-h5g3-7jrh in 13.6.1; NuGet audit and warnings-as-errors remain enabled.
+- Added staged, main-only Next.js dev rollout with protected private previews/fresh apply checks,
+  exact two-image readiness, production-container/deployed browser acceptance, immutable accepted
+  source tags and durable deployment receipts. No GitHub Release or Next.js production promotion.
+- Added package-version-aware release provenance/markers and an npm lifecycle hook maintaining the
+  linked README source badge. GitHub-backed badges update only from their actual workflow/history.
+- Explicit repository-variable transfer of dev API deployment ownership prevents the retained legacy
+  lane from overwriting Next.js releases; both lanes share a rollout lock.
+- Default noindex on unavailable accounts and deterministic UTC hydration across differing ICU
+  punctuation; production-indexing and browser hydration regressions cover both fixes.
+
 ### Added
 
+- Public-first Next.js App Router migration candidate: anonymous SSR home, competition and match
+  routes, explicit source/error/empty states, attributed crests and mobile/keyboard/timezone parity.
+  Route metadata, trusted canonicals, robots and provider-derived sitemap support default to
+  non-indexable demo deployments. Sign-in/session/BFF work is deliberately deferred, not simulated.
+- Node 24 npm workspace and non-root Linux AMD64 standalone container, bounded validated API reads,
+  W3C correlation/failure logs, production revision marker and API-independent readiness.
+  Added SSR fault-injection/browser, contract/retry/cancellation and real-container checks.
+- Explicit v2 two-image release manifests and opt-in protected candidate publication, cloud-free
+  Next.js CI, separate frontend identity/access/Container App Bicep, read-only private previews and
+  mocked bootstrap/adoption checks. Legacy SWA/v1 deployment and tests are preserved.
+- ADR-0002 and engineering-first delivery order: public code/verification/preparation first;
+  Azure rollout, provider credentials and Entra setup/session integration remain separate later gates.
+  No migration deployment, identity activation, provider activation or domain changes performed.
+- Dashboard startup hardening: bounded transient retries for public JSON reads, a warm API replica
+  in both environments, distinct startup/readiness/liveness probes, and external public-configuration
+  availability tests/alerts. Release smoke checks verify both API configuration and the frontend's
+  API URL. Includes cold-start recovery, timeout, cancellation and permanent-failure regression tests.
+- Secure API-Football activation preflight: verify Arsenal fixtures and full league-table season
+  coverage before saving a versioned Key Vault reference and selecting the provider. No credentials
+  are committed or sent to the frontend, and Entra stays off. Manual Entra setup has a dedicated
+  checklist in `SETUP.md`. Live provider activation still requires an owner-supplied key.
+- Hardened Bicep delivery: shared validation gates before dev release builds, checksum-verified
+  frontend and digest-pinned API promotion after dev acceptance, approved/rechecked infrastructure
+  changes, protected PR/weekly drift previews, and Bicep-owned runtime RBAC with existing GUID
+  adoption. Added workflow/provenance/approval regression tests and published WASM configuration
+  tests. Public per-environment configuration is now injected after publish, without rebuilding.
+  New protected environments and Azure federation/RBAC setup are required before activating these
+  workflows; production artifacts are never rebuilt and drift is never auto-applied.
+
+- API-Football foundation for Arsenal Premier League fixtures and standings, with explicit
+  provider/season/key validation, bounded requests, caching, safe provider failures and synthetic
+  HTTP contract tests. Mock remains the default; live activation requires credentials and coverage
+  verification. Provider-specific catalog/metadata prevents synthetic cup results leaking into real
+  data, and team identity/crest aliases work with the new provider.
+- Arsenal-inspired default dark theme, original cannon/trophy artwork, team monograms, and
+  compact responsive season summaries. Explicit fixed-reference sample data, named tables,
+  knockout progress, match previews, local-time labels, and recoverable error/empty states
+  replace ambiguous demo behavior. Static Web Apps routing supports direct links and refreshes.
+- **Stage 3 accounts foundation (in progress):** configurable OIDC sign-in, scoped JWT validation,
+  account preferences, issuer-scoped Cosmos profiles, dev Cosmos/Key Vault infrastructure, and
+  App Configuration-backed application settings with an on-screen sample value. Exact discovery
+  issuer validation and scripts for saving public OIDC identifiers and checking metadata are included.
+  Real social identity flows remain disabled until a compatible identity tenant and provider
+  registrations are configured. Google/Apple federation is documented for Entra External ID; X is
+  not a documented built-in provider and needs a separate supported integration.
 - **Stage 2 deployment foundation:** Bicep for Static Web Apps, Container Apps, App Configuration,
   Application Insights, and Log Analytics; OIDC-based dev/prod deployment workflows; preview e2e
   and smoke workflows; and a container image definition for the API.
@@ -36,6 +100,13 @@ All notable changes to this project are documented here. The format is based on
 
 ### Changed
 
+- Account requests now have bounded waits and recoverable timeout/malformed-response errors;
+  regression tests verify failed saves never claim success and retries work.
+- Moved non-secret runtime settings (football-data provider/base URL, API URL, identity options,
+  Cosmos endpoint, and visible environment metadata) into Azure App Configuration, preserving local
+  JSON defaults and existing cloud values. Secret credentials are not seeded.
+- Replaced request-relative mock kickoff times with a fixed, labeled demo clock so fixtures do not
+  drift between visits. Sample tables/results are synthetic, not current competition facts.
 - Normalized markdown across the docs to satisfy the Stage 0 lint gate (**0 issues**); refreshed the
   README repository‑layout tree and Stage 0 checklist in `DELIVERY_PLAN.md`.
 - Planned: Stage 1 local simple site (Trophy/standings home) — see

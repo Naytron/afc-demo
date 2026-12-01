@@ -1,0 +1,19 @@
+@if (Data is { } data)
+{
+    <aside class="data-notice" aria-label="Data source">
+        <span class="badge">@(data.IsDemo ? "Demo · not live" : "Provider data")</span>
+        <span>@data.Season</span>
+        @if (data.ReferenceUtc is { } reference)
+        {
+            <span>Fixed sample as of @reference.ToString("d MMM yyyy", System.Globalization.CultureInfo.InvariantCulture) · not real results or a current club roster</span>
+        }
+        else
+        {
+            <span>@data.SourceLabel</span>
+        }
+    </aside>
+}
+
+@code {
+    [Parameter] public FootballDataContext? Data { get; set; }
+}

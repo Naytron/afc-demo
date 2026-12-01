@@ -5,8 +5,9 @@ considerations for the AFC Demo. It aligns with the **Security** pillar of the A
 Well‑Architected Framework and the WAF‑for‑AI guidance. Security controls are introduced
 **per stage** alongside the features that need them.
 
-> This is a demo/reference application. It uses only generic placeholder imagery (no Arsenal FC
-> trademarks) and synthetic/aggregated public data.
+> This is an independent fan demo, not an official Arsenal FC application. Attributed local club
+> crests retain their owners' rights; availability from an image source does not grant a license.
+> Mock football data is explicitly synthetic.
 
 ---
 
@@ -14,11 +15,23 @@ Well‑Architected Framework and the WAF‑for‑AI guidance. Security controls 
 
 ### End users
 
-- **Azure AD B2C** provides sign‑up / sign‑in with social identity providers: **Google, Apple, X**.
+- The Next.js candidate currently offers anonymous public pages only. Account routes explicitly
+  report unavailable; changing API auth settings cannot create a fake sign-in or enable writes.
+  Full server-session/BFF integration is deferred until owner setup. The legacy Blazor SPA's PKCE
+  flow is not an implemented Next.js session solution.
+- A configured **Microsoft Entra External ID external tenant** provides customer sign-up/sign-in.
+  Google and Apple have documented federation setup. X is not a documented built-in provider, so
+  don't promise it without a separately reviewed integration. Existing Azure AD B2C tenants may be
+  used; B2C stopped accepting new customer purchases on May 1, 2025.
 - Anonymous users can always use the default **Trophy** screen; account‑only features require a valid
-  B2C token.
+  OIDC access token.
 - Web app uses **PKCE / authorization code flow**; tokens are validated by the Core API (issuer,
-  audience, expiry, signature).
+  audience, expiry, signature, and required delegated scope). Pin the API's expected issuer to the
+  value advertised in the tenant's OIDC discovery document.
+- Future Next.js sessions require confidential Web registration, secure server token/session storage,
+  CSRF protection, renewal and logout. The API still requires delegated access tokens with its own
+  audience and `access_as_user` scope. Never substitute ID tokens, workload tokens or email-based
+  account linking. Verify actual API-token `iss`/`sub` continuity before changing frontend clients.
 
 ### Service‑to‑service
 
@@ -26,6 +39,9 @@ Well‑Architected Framework and the WAF‑for‑AI guidance. Security controls 
   Hubs, AI Search, Foundry). **No connection strings or keys in code or pipelines.**
 - **Least‑privilege RBAC**: scoped data‑plane roles (e.g., Cosmos DB Built‑in Data Contributor,
   Key Vault Secrets User) per identity, per environment.
+- The prepared Next.js identity is a separately bootstrapped UAMI with only registry-scoped AcrPull.
+  It has no football-secret, Cosmos or customer-identity permissions. Anonymous server reads use the
+  existing public API, not managed-identity tokens impersonating a user.
 
 ### Administrators
 
@@ -47,6 +63,14 @@ Well‑Architected Framework and the WAF‑for‑AI guidance. Security controls 
 - Access via managed identity only. **Secret scanning** and **push protection** enabled on the repo.
 - Local dev uses **user‑secrets** / `.env` (git‑ignored) and never commits real keys; a mock provider
   removes the need for real keys at Stage 1.
+- Next.js runtime origins stay server-side; validate HTTPS (HTTP loopback only locally), reject
+  credentials/paths/queries, and never derive canonicals from request Host. There is no arbitrary
+  URL proxy or provider key in the browser. Container builds exclude `.env` and dependency/build
+  outputs. Revision evidence is embedded at build time, not trusted from a runtime variable.
+- Public GETs have bounded deadlines and at most one transient retry, with no fabricated/stale
+  fallback. Structured logs contain trace IDs/status/kind/path, not response bodies, tokens or
+  confidential settings. Frontend readiness checks local configuration, while external monitors
+  verify rendered football content.
 
 ---
 
@@ -62,7 +86,8 @@ Well‑Architected Framework and the WAF‑for‑AI guidance. Security controls 
 ## 4. Data protection & privacy
 
 - **Encryption in transit** (TLS) and **at rest** (platform‑managed keys; CMK optional).
-- Cosmos DB partitioned by non‑PII keys where possible; user PII limited to what B2C provides + opt‑in
+- Cosmos DB partitioned by non‑PII keys where possible; user PII limited to what the identity
+  provider provides + opt-in
   flags.
 - **Data minimization**: store only what a feature needs. User ratings are attributable but contain no
   sensitive personal data.
@@ -87,7 +112,7 @@ Well‑Architected Framework and the WAF‑for‑AI guidance. Security controls 
 
 | Threat | Example | Mitigation |
 | --- | --- | --- |
-| **Spoofing** | Fake tokens / IdP impersonation | B2C token validation, OIDC federation, no static creds |
+| **Spoofing** | Fake tokens / IdP impersonation | OIDC token validation, OIDC federation, no static creds |
 | **Tampering** | Altering ratings/content | AuthZ on writes, server‑side validation, audit logs |
 | **Repudiation** | Denying an admin change | Audit trail via App Insights + APIM logs |
 | **Information disclosure** | Leaking keys/PII | Key Vault + managed identity, least‑privilege RBAC, secret scanning |

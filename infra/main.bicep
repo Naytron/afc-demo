@@ -11,6 +11,18 @@ param owner string
 param costCenter string
 param acrLoginServer string
 param containerImage string
+param acrResourceId string
+@description('Optional existing Azure Monitor action group for availability notifications. Alerts remain visible in Azure when empty.')
+param alertActionGroupId string = ''
+@description('Principal ID of the bootstrapped API identity, resolved before the infrastructure preview.')
+param apiPrincipalId string = ''
+param apiConfigurationAssignmentName string = guid(resourceGroup().id, 'afc-api-${environment}', 'configuration-reader')
+param workflowConfigurationAssignmentName string = guid(resourceGroup().id, 'afc-gh-${environment}', 'configuration-owner')
+param registryAssignmentName string = guid(acrResourceId, resourceGroup().id, 'afc-api-${environment}', 'AcrPull')
+
+resource workflowIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' existing = {
+  name: 'afc-gh-${environment}'
+}
 
 var tags = {
   app: 'afc'
@@ -113,7 +125,28 @@ resource api 'Microsoft.App/containerApps@2024-03-01' = {
             cpu: json(environment == 'prod' ? '0.5' : '0.25')
             memory: environment == 'prod' ? '1Gi' : '0.5Gi'
           }
+          // Infrastructure adopts the current image before releasing code, so retain its health route.
           probes: [
+            {
+              type: 'Startup'
+              httpGet: {
+                path: '/health'
+                port: 8080
+              }
+              periodSeconds: 5
+              timeoutSeconds: 3
+              failureThreshold: 36
+            }
+            {
+              type: 'Readiness'
+              httpGet: {
+                path: '/health'
+                port: 8080
+              }
+              periodSeconds: 5
+              timeoutSeconds: 3
+              failureThreshold: 3
+            }
             {
               type: 'Liveness'
               httpGet: {
@@ -122,12 +155,14 @@ resource api 'Microsoft.App/containerApps@2024-03-01' = {
               }
               initialDelaySeconds: 10
               periodSeconds: 15
+              timeoutSeconds: 3
+              failureThreshold: 3
             }
           ]
         }
       ]
       scale: {
-        minReplicas: environment == 'prod' ? 1 : 0
+        minReplicas: 1
         maxReplicas: environment == 'prod' ? 3 : 1
       }
     }
@@ -144,8 +179,48 @@ resource web 'Microsoft.Web/staticSites@2023-12-01' = {
     tier: 'Free'
   }
   properties: {
-    allowConfigFileUpdates: false
+    allowConfigFileUpdates: true
     enterpriseGradeCdnStatus: 'Disabled'
+  }
+}
+
+module accounts 'accounts.bicep' = {
+  name: 'accounts-${environment}'
+  params: {
+    environment: environment
+    location: location
+    tags: tags
+    apiPrincipalId: apiPrincipalId
+  }
+}
+
+resource apiConfigurationReader 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: apiConfigurationAssignmentName
+  scope: appConfiguration
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '516239f1-63e1-4d78-a4de-a74fb236a071')
+    principalId: apiPrincipalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+resource workflowConfigurationOwner 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: workflowConfigurationAssignmentName
+  scope: appConfiguration
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '5ae67dd6-50cb-40e7-96ff-dc2bfa4b606b')
+    principalId: workflowIdentity.properties.principalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+module registryAccess 'registry-access.bicep' = {
+  name: 'registry-access-${environment}'
+  scope: resourceGroup(split(acrResourceId, '/')[2], split(acrResourceId, '/')[4])
+  params: {
+    registryName: split(acrResourceId, '/')[8]
+    apiPrincipalId: apiPrincipalId
+    assignmentName: registryAssignmentName
   }
 }
 
@@ -155,3 +230,71 @@ output appConfigurationEndpoint string = appConfiguration.properties.endpoint
 output appConfigurationId string = appConfiguration.id
 output staticWebAppName string = web.name
 output staticWebAppDefaultHostname string = web.properties.defaultHostname
+output cosmosEndpoint string = accounts.outputs.cosmosEndpoint
+output keyVaultUri string = accounts.outputs.keyVaultUri
+
+resource configurationAvailability 'Microsoft.Insights/webtests@2022-06-15' = {
+  name: 'afc-configuration-availability-${environment}'
+  location: location
+  kind: 'standard'
+  tags: union(tags, {
+    'hidden-link:${applicationInsights.id}': 'Resource'
+  })
+  properties: {
+    SyntheticMonitorId: 'afc-configuration-availability-${environment}'
+    Name: 'AFC ${environment} public configuration'
+    Kind: 'standard'
+    Enabled: true
+    Frequency: 300
+    Timeout: 30
+    RetryEnabled: true
+    Locations: [
+      { Id: 'us-va-ash-azr' }
+      { Id: 'us-ca-sjc-azr' }
+      { Id: 'emea-gb-db3-azr' }
+    ]
+    Request: {
+      RequestUrl: 'https://${api.properties.configuration.ingress.fqdn}/api/configuration'
+      HttpVerb: 'GET'
+      FollowRedirects: false
+      ParseDependentRequests: false
+    }
+    ValidationRules: {
+      ExpectedHttpStatusCode: 200
+      SSLCheck: true
+      SSLCertRemainingLifetimeCheck: 7
+      ContentValidation: {
+        ContentMatch: '"authentication":'
+        IgnoreCase: false
+        PassIfTextFound: true
+      }
+    }
+  }
+}
+
+resource availabilityAlert 'Microsoft.Insights/metricAlerts@2018-03-01' = {
+  name: 'afc-configuration-unavailable-${environment}'
+  location: 'global'
+  tags: tags
+  properties: {
+    description: 'Public configuration failed from at least two availability-test locations. Check API readiness, startup and configuration dependencies.'
+    severity: 2
+    enabled: true
+    autoMitigate: true
+    scopes: [
+      configurationAvailability.id
+      applicationInsights.id
+    ]
+    evaluationFrequency: 'PT1M'
+    windowSize: 'PT5M'
+    criteria: {
+      'odata.type': 'Microsoft.Azure.Monitor.WebtestLocationAvailabilityCriteria'
+      webTestId: configurationAvailability.id
+      componentId: applicationInsights.id
+      failedLocationCount: 2
+    }
+    actions: empty(alertActionGroupId) ? [] : [
+      { actionGroupId: alertActionGroupId }
+    ]
+  }
+}

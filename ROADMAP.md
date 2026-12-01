@@ -20,8 +20,8 @@ always available.
 | Feature | Stage | Flag | Default | Rollout approach |
 | --- | --- | --- | --- | --- |
 | Trophy standing screen (home) | 1 | `trophy-screen` | **ON** | GA from Stage 1 |
-| Accounts & social login | 3 | (core, not flagged) | ON | GA at Stage 3 |
-| Lineup notification | 4 | `lineup-notification` | **ON** | GA; opt‑in per user |
+| Accounts & social login | 3 | (core, not flagged) | Configured per environment | Enable after identity tenant/provider setup |
+| Lineup notification | 4 | `lineup-notification` | **ON** (configuration only) | Delivery unavailable; requires provider, identity and push setup |
 | Player ratings | 5 | `player-ratings` | OFF | Testers → premium → % audience → GA |
 | Transfer news | 6 | `transfer-news` | OFF | Internal review → GA |
 | Search | 7 | `search` | OFF | Beta cohort → GA |
@@ -30,28 +30,26 @@ always available.
 
 ---
 
-## Timeline (indicative)
+## Execution order (engineering before manual activation)
 
 ```mermaid
-gantt
-    title AFC Demo — indicative roadmap (2-week stages)
-    dateFormat  YYYY-MM-DD
-    axisFormat  %b %d
-    section Foundation
-    Spec & foundation (S0)      :done,   s0, 2026-08-03, 14d
-    Local simple site (S1)      :active, s1, after s0, 14d
-    section Cloud
-    Deploy to Azure (S2)        :        s2, after s1, 14d
-    Accounts & auth (S3)        :        s3, after s2, 14d
-    section Live & AI
-    Lineup notifications (S4)   :        s4, after s3, 14d
-    Player ratings (S5)         :        s5, after s4, 14d
-    Transfer news (S6)          :        s6, after s5, 14d
-    Search (S7)                 :        s7, after s6, 14d
-    section Harden
-    Govern & admin (S8)         :        s8, after s7, 14d
-    Mobile polish (S9)          :        s9, after s8, 14d
+flowchart LR
+    engineering["A-C: Public Next.js + .NET API, SEO/mobile, containers, Azure preparation"]
+    rollout["D: Approved dev rollout + acceptance"]
+    provider["E: Owner football key + verified coverage"]
+    identity["F: Owner Entra setup, then Next.js sessions/BFF"]
+    later["Later: notifications, AI, domains and native iOS"]
+    engineering --> rollout
+    rollout --> provider
+    rollout --> identity
+    provider --> later
+    identity --> later
 ```
+
+Public migration is implemented/local-first, not deployed. Full identity integration is deliberately
+deferred rather than simulated. Provider activation does not depend on Entra. Retain stage IDs and
+flags; the sequence changes dependencies, not historical completion claims.
+See [delivery gates](./DELIVERY_PLAN.md#public-first-migration-execution-order).
 
 ---
 
@@ -59,7 +57,7 @@ gantt
 
 - Trophy/standings home + competition detail screens.
 - Deploy to Azure with full CI/CD, previews, and e2e.
-- B2C social login and account opt‑ins.
+- Entra External ID social login and account opt-ins (owner-provisioned tenant).
 - Live lineup notifications (upgrade to API-Football).
 
 ## Mid‑term (Stages 5–7)

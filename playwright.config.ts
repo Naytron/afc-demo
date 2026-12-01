@@ -2,6 +2,8 @@ import { defineConfig } from "@playwright/test";
 
 export default defineConfig({
   testDir: "./tests/e2e",
+  timeout: process.env.BASE_URL ? 90_000 : 30_000,
+  expect: { timeout: process.env.BASE_URL ? 20_000 : 5_000 },
   use: {
     baseURL: process.env.BASE_URL ?? "http://localhost:5182",
     trace: "retain-on-failure"

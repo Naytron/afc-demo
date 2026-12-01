@@ -28,11 +28,14 @@ param(
 
     [string]$RunnerGroup = 'afc-runners',
 
-    [string[]]$StatusChecks = @('docs-lint')
+    [string[]]$StatusChecks = @('CI validation / build-test', 'CI validation / e2e')
 )
 
 $ErrorActionPreference = 'Stop'
 $Owner = $Repo.Split('/')[0]
+if ($ProdReviewers.Count -eq 0) {
+    throw "Supply -ProdReviewers. Protected delivery environments must not be created without an approval gate."
+}
 
 function Assert-GhReady {
     if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
@@ -72,18 +75,15 @@ foreach ($r in $ProdReviewers) {
     $reviewers += @{ type = 'User'; id = [int]$id }
     Write-Host "  required reviewer: $r (id $id)"
 }
-if ($reviewers.Count -eq 0) {
-    Write-Warning "No -ProdReviewers supplied; prod will have no manual approval gate."
-}
 $prodBody = @{
     reviewers                = $reviewers
     deployment_branch_policy = @{ protected_branches = $true; custom_branch_policies = $false }
 }
-try {
-    Invoke-GhJson -Method PUT -Path "repos/$Repo/environments/prod" -Body $prodBody
-} catch {
-    Write-Warning "Environment protection rules rejected (reviewers/branch-policy need a public repo or a Team/Enterprise org). Creating a bare 'prod' environment; add the approval gate once the plan supports it."
-    Invoke-GhJson -Method PUT -Path "repos/$Repo/environments/prod" -Body @{}
+foreach ($environment in @('prod', 'infra-dev', 'infra-prod', 'next-release')) {
+    Invoke-GhJson -Method PUT -Path "repos/$Repo/environments/$environment" -Body $prodBody
+}
+foreach ($environment in @('preview-dev', 'preview-prod')) {
+    Invoke-GhJson -Method PUT -Path "repos/$Repo/environments/$environment" -Body @{ reviewers = $reviewers }
 }
 
 # --- 3. branch protection on main -------------------------------------------------------

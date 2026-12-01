@@ -59,19 +59,22 @@ Configuration, App Insights, ACR, Bicep, and the deploy workflows.
 
 ## Stage 3 — Accounts & auth
 
-**Prereq:** Stage 2 live. **Introduces:** Azure AD B2C, Cosmos DB.
+**Prereq:** Stage 2 live. **Introduces:** Microsoft Entra External ID, Cosmos DB.
 
 > **You are executing Stage 3 of AFC Demo: add accounts and social sign‑in.** Read `SECURITY.md`
 > (identity) and `ARCHITECTURE.md` (data model).
 >
 > **Scope**
 >
-> - **Azure AD B2C** tenant + user flows (sign‑up/sign‑in, profile edit, password reset) with social
->   IdPs **Google, Apple, X**. Provision via Bicep/config; store secrets in **Key Vault**.
+> - A Microsoft Entra External ID external tenant with sign-up/sign-in and password-reset user
+>   flows. The owner creates the tenant and configures Google/Apple federation. X is not a
+>   documented built-in provider; don't claim support unless a separately reviewed integration is
+>   selected. Existing B2C tenants may be used; new B2C sales ended in 2025.
 > - Make the Stage 1 sign‑in affordance **real**: sign up / sign in from the **home screen** (single
 >   simple screen). Anonymous users still see the full trophy screen.
 > - **Cosmos DB** `users` container: profile + `lineupOptIn` boolean. Provision dev/prod.
-> - Protect the API: validate B2C tokens; authorize account‑only endpoints; anonymous read of
+> - Protect the API: validate OIDC tokens (metadata signing keys, exact issuer, audience, expiry and
+>   delegated scope); authorize account-only endpoints; anonymous read of
 >   trophy/standings remains open.
 > - Add an **account menu** for signed‑in users (placeholder items gated by their flags).
 >

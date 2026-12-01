@@ -1,0 +1,35 @@
+<div class="fixture-meta">
+    <span class="badge">@StatusLabel</span>
+    <span>@Fixture.Competition.Name</span>
+    @if (Fixture.Round is not null) { <span>@Fixture.Round</span> }
+</div>
+<div class="fixture-matchup">
+    <div><TeamBadge Name="@Fixture.HomeTeam" /><strong>@Fixture.HomeTeam</strong><small>Home</small></div>
+    <span class="match-score">
+        @if (Fixture.HomeScore is { } home && Fixture.AwayScore is { } away)
+        {
+            @($"{home} – {away}")
+        }
+        else
+        {
+            <span>vs</span>
+        }
+    </span>
+    <div><TeamBadge Name="@Fixture.AwayTeam" /><strong>@Fixture.AwayTeam</strong><small>Away</small></div>
+</div>
+<p class="kickoff"><time datetime="@Fixture.KickoffUtc.ToString("O")">@Fixture.KickoffUtc.ToLocalTime().ToString("ddd, d MMM · h:mm tt")</time> <span>· your local time (UTC@(Offset))</span></p>
+@if (Fixture.Status == FixtureStatus.Live && (Fixture.HomeScore is null || Fixture.AwayScore is null))
+{
+    <p class="muted">Live score is not available from the source.</p>
+}
+
+@code {
+    [Parameter, EditorRequired] public Fixture Fixture { get; set; } = default!;
+    private string Offset => Fixture.KickoffUtc.ToLocalTime().ToString("zzz");
+    private string StatusLabel => Fixture.Status switch
+    {
+        FixtureStatus.Live => Fixture.Minute is { } minute ? $"Live · {minute}'" : "Live",
+        FixtureStatus.Finished => "Full time",
+        _ => "Next match"
+    };
+}

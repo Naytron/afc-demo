@@ -7,6 +7,31 @@ This document describes the **target architecture**, how it is **introduced stag
 Diagrams are authored as **Mermaid** (rendered by GitHub) so they can be regenerated/versioned as
 code. Static exports (if needed) live in [`docs/diagrams/`](./docs/diagrams/).
 
+## Public migration boundary
+
+The current candidate uses **Next.js public SSR -> existing .NET API -> provider/persistence**.
+It is not deployed; the dev SWA/Blazor site remains live and retained for rollback.
+See [ADR-0002](./docs/ADR/0002-public-nextjs-frontend.md).
+
+Next.js owns rendering, metadata and minimal client enhancements, not football-provider integration,
+authorization or user storage. Aspire runs Next.js on 5183 with the API on 5181.
+Uncached reads are request-deduplicated, bounded and explicitly unavailable on failure; configuration
+display streams independently. Default indexing is off; real source metadata and an explicit
+production opt-in are required for indexable football pages.
+
+Azure preparation adds a standalone non-root Node Container App to the existing environment with
+server runtime origins, local-only readiness, warm capacity and a content-checking availability test.
+The dedicated identity has registry AcrPull only. The API retains App Configuration, Key Vault and
+Cosmos ownership. Structured failure/retry logs include W3C trace context sent to the API;
+Container Apps stdout uses the environment's Log Analytics integration. Full frontend APM is not
+implemented. Warm capacity and Standard monitoring have ongoing costs after rollout.
+
+Customer identity is separate from workload identity: sign-in stays unavailable until later owner
+setup **and** full Next.js session/BFF implementation. API delegated-token validation and the
+`iss`/`sub` Cosmos key remain unchanged. No cross-repository or API-contract migration is required.
+Two-image v2 release candidates are distinct from the strict legacy WASM/v1 lane; promotion must
+eventually use exact dev-accepted digests, not rebuilds or runtime revision labels.
+
 ---
 
 ## 1. Context (C4 — Level 1)
@@ -17,14 +42,14 @@ flowchart TB
     admin["Content admin"]:::user
 
     subgraph afc["AFC Demo System"]
-        web["Web PWA (Blazor WASM)"]
+        web["Public Next.js web\n(legacy Blazor retained until cutover)"]
         api["Core API"]
         ai["AI services (agents / search / ratings)"]
         adminportal["Admin portal"]
     end
 
     footballData["3rd-party football data\n(football-data.org / API-Football)"]:::ext
-    b2c["Azure AD B2C\n(Google / Apple / X)"]:::ext
+    b2c["Entra External ID\n(Google / Apple; X pending provider support)"]:::ext
     foundry["Microsoft Foundry\n(models)"]:::ext
     push["Push / notification channel"]:::ext
 
@@ -48,8 +73,8 @@ flowchart TB
 
 ```mermaid
 flowchart LR
-    subgraph edge["Edge"]
-        swa["Azure Static Web Apps\n(afc-web) — Blazor WASM PWA"]
+    subgraph edge["Public web runtime"]
+        swa["Next.js Container App\n(legacy SWA retained during migration)"]
     end
 
     subgraph gw["Gateway"]
@@ -79,7 +104,7 @@ flowchart LR
 
     subgraph obs["Cross-cutting"]
         appi["App Insights / Log Analytics"]
-        b2c["Azure AD B2C"]
+        b2c["Entra External ID"]
     end
 
     ext["Football data provider\n(IFootballDataProvider)"]:::ext
@@ -109,13 +134,20 @@ flowchart LR
 
 - **APIM** fronts all callable APIs (Stage 8) for governance, throttling, product keys, and a stable
   contract for web + admin + future native iOS.
-- **Core API** runs as a **Container App** (scales to zero, revisions for blue/green).
+- **Core API** runs as a **Container App** (at least one warm replica per environment, revisions
+  for blue/green). Startup probes allow up to three minutes; readiness gates traffic only after
+  application startup completes. All three probes use the existing `/health` endpoint, which
+  indicates process readiness, not a guarantee of upstream provider availability. Configuration availability is
+  checked externally from three regions with an Azure Monitor alert.
 - **Event‑driven ingestion**: timer Functions poll the provider, publish fixture/lineup events to
   **Event Hubs**; the API projects them into Cosmos and triggers notifications.
 - **AI features** are isolated Functions using **Semantic Kernel** over **Foundry** models, writing
   results to **Cosmos** and indexing into **AI Search**.
 - **Config & secrets** are externalized to **App Configuration** (flags) and **Key Vault** (secrets),
   accessed via **managed identity**.
+- Public frontend JSON reads retry transient transport/timeouts and HTTP 408/502/503/504 at most
+  twice (one- and two-second backoffs, 15 seconds per attempt). Account writes are never retried
+  automatically; permanent HTTP errors and malformed JSON remain explicit failures.
 
 ---
 
@@ -130,7 +162,7 @@ baseline.
 flowchart LR
     dev["Developer"] --> apphost[".NET Aspire AppHost"]
     subgraph local["Local (Aspire-orchestrated)"]
-        webL["Blazor WASM PWA"]
+        webL["Next.js public SSR"]
         apiL["Minimal Core API"]
         cosmosL["Cosmos DB emulator (optional)"]
     end
@@ -144,6 +176,10 @@ flowchart LR
 Testable: unit/component tests + Playwright e2e against the local Aspire run.
 
 ### Stage 2 — Deploy simple site to Azure
+
+This diagram records the original deployed baseline. The Next.js candidate uses a separate
+Container App; see the migration boundary above. Do not delete SWA or assume its default
+hostname can be transferred to that app.
 
 ```mermaid
 flowchart LR
@@ -161,7 +197,7 @@ Adds: Bicep IaC, resource groups per environment, App Configuration, monitoring,
 
 ```mermaid
 flowchart LR
-    web3["Web PWA"] --> b2c3["Azure AD B2C\n(Google/Apple/X)"]
+    web3["Web PWA"] --> b2c3["Entra External ID\n(Google/Apple)"]
     web3 --> api3["Core API"]
     api3 --> cosmos3["Cosmos DB\n(users, opt-ins)"]
     api3 --> appcfg3["App Configuration"]
@@ -259,13 +295,20 @@ flowchart LR
     ci --> preview["Preview deploy (SWA preview / dev)"]
     preview --> e2e["e2e (Playwright) + smoke"]
     e2e --> merge["Merge to main"]
-    merge --> cddev["CD → afc-dev"]
-    cddev --> gate{"Manual approval\n(prod environment)"}
-    gate --> cdprod["CD → afc-prod"]
-    manual["workflow_dispatch\n(manual test / targeted deploy)"] --> cddev
+    merge --> validation["Shared validation at exact commit"]
+    validation --> build["Build image digest + neutral frontend once"]
+    build --> infra["Bicep what-if + approved changes"]
+    infra --> cddev["Deploy dev + smoke + browser acceptance"]
+    cddev --> bundle["Verified immutable release bundle"]
+    bundle --> gate{"Production approval"}
+    gate --> cdprod["Promote same artifacts to prod"]
 ```
 
-See [docs/CI_CD.md](./docs/CI_CD.md) for workflow skeletons, runner groups, and environments.
+See [docs/CI_CD.md](./docs/CI_CD.md) for workflow gates, identity setup, ownership and drift reporting.
+Bicep maintains infrastructure and access roles; application releases own image updates and public
+environment configuration. Production frontend startup reads a separate `deployment-config.json`;
+the same frontend binaries are promoted without embedding dev settings. Weekly protected what-if
+checks report drift but never automatically remediate it.
 
 ---
 
@@ -285,7 +328,7 @@ See [docs/CI_CD.md](./docs/CI_CD.md) for workflow skeletons, runner groups, and 
 | Pillar | How the design addresses it |
 | --- | --- |
 | **Reliability** | Container Apps revisions + health probes; event‑driven ingestion decoupled via Event Hubs; Cosmos DB SLA + retry policies; staged rollout keeps a known‑good baseline; provider abstraction avoids single 3rd‑party lock. |
-| **Security** | Azure AD B2C for identity; managed identities everywhere (no keys in code); Key Vault for secrets; APIM for gateway policy, throttling, and product keys; least‑privilege RBAC per subscription; see [SECURITY.md](./SECURITY.md). |
+| **Security** | Entra External ID for customer identity; managed identities everywhere (no keys in code); Key Vault for secrets; APIM for gateway policy, throttling, and product keys; least‑privilege RBAC per subscription; see [SECURITY.md](./SECURITY.md). |
 | **Cost Optimization** | Scale‑to‑zero Container Apps + Functions consumption; free/low SKUs in `afc-dev`; pooled non‑prod AI capacity in `afc-platform`; feature flags avoid shipping idle compute; free football data tier until paid data is required. |
 | **Operational Excellence** | Everything as code (Bicep + Mermaid + workflows); per‑stage checklists; App Insights/Log Analytics; agentic GitHub for routine PRs; changelog + ADRs. |
 | **Performance Efficiency** | CDN‑delivered static PWA; async ingestion; AI Search for fast retrieval; Cosmos partitioning by competition/season; Foundry model selection per workload. |
@@ -363,7 +406,8 @@ erDiagram
 - **Football data provider** — start free (football-data.org), upgrade to API-Football when lineups /
   match stats / transfers are needed. See
   [ADR‑0001](./docs/ADR/0001-football-data-provider.md).
-- **Frontend = Blazor WASM PWA** — aligns with C# stack, installable on iOS as a stopgap before the
-  deferred native app, and is a natural fit for Static Web Apps.
+- **Frontend = public Next.js SSR candidate** — consumer SEO/mobile priorities; .NET API remains.
+  The original Blazor/SWA lane is preserved through approved cutover.
+  See [ADR-0002](./docs/ADR/0002-public-nextjs-frontend.md).
 - **iOS native deferred** — responsive PWA first; APNs/native path documented in
   [ROADMAP.md](./ROADMAP.md).

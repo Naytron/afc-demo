@@ -1,0 +1,90 @@
+@inject AccountApiClient AccountApi
+@inject NavigationManager Navigation
+@inject ILogger<AccountPanel> Logger
+
+@if (error is not null)
+{
+    <p role="alert">@error</p>
+    <button @onclick="LoadAsync">Retry account</button>
+}
+else if (profile is null)
+{
+    <p>Loading your account...</p>
+}
+else
+{
+    <h2 id="sign-in-heading">Welcome, @profile.DisplayName</h2>
+    <label>
+        <input type="checkbox" checked="@profile.LineupOptIn" disabled="@saving" @onchange="SaveAsync" />
+        Notify me when Arsenal lineups are announced
+    </label>
+    <p>Save your preference now. Notification delivery arrives in Stage 4.</p>
+    @if (saved)
+    {
+        <p role="status">Your lineup preference has been saved.</p>
+    }
+    <nav aria-label="Account menu">
+        @foreach (var feature in features)
+        {
+            <span class="account-feature">@feature.Replace('-', ' ') (coming soon)</span>
+        }
+        <button @onclick="SignOut">Sign out</button>
+    </nav>
+}
+
+@code {
+    private UserProfile? profile;
+    private string[] features = [];
+    private string? error;
+    private bool saving;
+    private bool saved;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        error = null;
+        saved = false;
+        try
+        {
+            profile = await AccountApi.GetProfileAsync();
+            features = await AccountApi.GetFeaturesAsync();
+        }
+        catch (AccessTokenNotAvailableException exception)
+        {
+            exception.Redirect();
+        }
+        catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException)
+        {
+            Logger.LogWarning(exception, "Could not load the account");
+            error = "Your account could not be loaded. Please retry.";
+        }
+    }
+
+    private async Task SaveAsync(ChangeEventArgs args)
+    {
+        saving = true;
+        saved = false;
+        error = null;
+        try
+        {
+            profile = await AccountApi.UpdatePreferencesAsync(args.Value is true);
+            saved = true;
+        }
+        catch (AccessTokenNotAvailableException exception)
+        {
+            exception.Redirect();
+        }
+        catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException)
+        {
+            Logger.LogWarning(exception, "Could not save the account preference");
+            error = "Your preference could not be saved. Please retry.";
+        }
+        finally
+        {
+            saving = false;
+        }
+    }
+
+    private void SignOut() => Navigation.NavigateToLogout("authentication/logout");
+}

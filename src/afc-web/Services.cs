@@ -1,19 +1,20 @@
-using System.Net.Http.Json;
 using Afc.Domain;
 
 namespace Afc.Web;
 
 public sealed class FootballApiClient(HttpClient httpClient)
 {
+    public async Task<FixtureDetail> GetFixtureAsync(string fixtureId, CancellationToken cancellationToken = default) =>
+        await ApiJson.GetAsync<FixtureDetail>(httpClient,
+            $"api/fixtures/{Uri.EscapeDataString(fixtureId)}", cancellationToken);
+
     public async Task<HomeResponse> GetHomeAsync(CancellationToken cancellationToken = default) =>
-        await httpClient.GetFromJsonAsync<HomeResponse>("api/home", cancellationToken)
-        ?? throw new InvalidOperationException("The home response was empty.");
+        await ApiJson.GetAsync<HomeResponse>(httpClient, "api/home", cancellationToken);
 
     public async Task<CompetitionSnapshot> GetCompetitionAsync(
         string competitionId,
         CancellationToken cancellationToken = default) =>
-        await httpClient.GetFromJsonAsync<CompetitionSnapshot>(
+        await ApiJson.GetAsync<CompetitionSnapshot>(httpClient,
             $"api/competitions/{Uri.EscapeDataString(competitionId)}",
-            cancellationToken)
-        ?? throw new InvalidOperationException("The competition response was empty.");
+            cancellationToken);
 }

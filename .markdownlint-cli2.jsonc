@@ -10,5 +10,5 @@
     "MD024": { "siblings_only": true } // duplicate headings ok under different parents (CHANGELOG)
   },
   "globs": ["**/*.md"],
-  "ignores": ["node_modules", ".git", "**/bin/**", "**/obj/**"]
+  "ignores": ["node_modules", "**/node_modules/**", "**/.next/**", ".git", "**/bin/**", "**/obj/**"]
 }

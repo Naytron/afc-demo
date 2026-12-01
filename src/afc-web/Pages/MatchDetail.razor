@@ -1,0 +1,66 @@
+@page "/fixtures/{FixtureId}"
+@inject FootballApiClient Api
+@inject ILogger<MatchDetail> Logger
+@implements IDisposable
+
+<PageTitle>Match centre | AFC Trophy</PageTitle>
+<a class="back-link" href="/">← Season dashboard</a>
+<section class="competition-header"><div><p class="eyebrow">The next ninety minutes</p><h1>Match centre</h1></div></section>
+
+@if (error is not null)
+{
+    <section class="state-panel">
+        <h2>@(notFound ? "Fixture not found" : "Couldn't load this match")</h2><p role="alert">@error</p>
+        @if (!notFound) { <button @onclick="LoadAsync">Retry match</button> }
+    </section>
+}
+else if (detail is null)
+{
+    <p class="loading" role="status">Loading match...</p>
+}
+else
+{
+    <DataNotice Data="@detail.Data" />
+    <section class="fixture-card match-detail" aria-label="Match information">
+        <FixtureSummary Fixture="@detail.Fixture" />
+        <p class="venue">@(detail.Fixture.Venue ?? "Venue not supplied by the source")</p>
+        <a class="text-link" href="/competitions/@detail.Fixture.Competition.Id">Explore @detail.Fixture.Competition.Name →</a>
+    </section>
+    <section class="state-panel">
+        <h2>The team sheet</h2>
+        <p>Lineups and match statistics aren't available in this demo. No live match updates or notifications are being delivered.</p>
+    </section>
+}
+
+@code {
+    [Parameter] public string FixtureId { get; set; } = "";
+    private FixtureDetail? detail;
+    private string? error;
+    private bool notFound;
+    private CancellationTokenSource? request;
+    protected override Task OnParametersSetAsync() => LoadAsync();
+    public void Dispose()
+    {
+        request?.Cancel();
+        request?.Dispose();
+    }
+
+    private async Task LoadAsync()
+    {
+        request?.Cancel();
+        request?.Dispose();
+        request = new CancellationTokenSource();
+        var token = request.Token;
+        detail = null;
+        error = null;
+        notFound = false;
+        try { var result = await Api.GetFixtureAsync(FixtureId, token); if (!token.IsCancellationRequested) detail = result; }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException)
+        {
+            Logger.LogWarning(exception, "Could not load fixture {FixtureId}", FixtureId);
+            notFound = exception is HttpRequestException { StatusCode: System.Net.HttpStatusCode.NotFound };
+            error = notFound ? "This fixture is not available. Return to the season dashboard." : "The football service is unavailable. Please try again.";
+        }
+    }
+}
