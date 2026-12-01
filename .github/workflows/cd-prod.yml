@@ -25,6 +25,14 @@ jobs:
       sha: ${{ steps.source.outputs.sha }}
       run: ${{ steps.source.outputs.run }}
     steps:
+      - name: Require production activation
+        env:
+          PROD_INFRA_ENABLED: ${{ vars.PROD_INFRA_ENABLED }}
+        run: |
+          if [ "$PROD_INFRA_ENABLED" != true ]; then
+            echo "Production is deferred. Complete platform bootstrap and enable PROD_INFRA_ENABLED before promotion." >&2
+            exit 1
+          fi
       - name: Checkout trusted promotion controls
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:

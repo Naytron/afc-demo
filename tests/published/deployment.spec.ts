@@ -1,6 +1,10 @@
 import { test, expect } from "@playwright/test";
 import { existsSync } from "node:fs";
 
+test.afterEach(async ({ page }) => {
+  await page.unrouteAll({ behavior: "wait" });
+});
+
 test("published artifact stays environment-neutral and uses separate deployment configuration", async ({ page }) => {
   expect(existsSync("artifacts/published-test/wwwroot/deployment-config.json")).toBe(false);
   expect(existsSync("artifacts/published-test/wwwroot/appsettings.Production.json")).toBe(false);
@@ -13,6 +17,7 @@ test("published artifact stays environment-neutral and uses separate deployment 
   });
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "Arsenal this season." })).toBeVisible();
+  await expect(page.locator(".trophy")).toHaveCount(4);
 });
 
 test("published startup recovers from transient deployment and API configuration failures", async ({ page }) => {

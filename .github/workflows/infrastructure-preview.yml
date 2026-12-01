@@ -18,12 +18,40 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  scope:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false
+    runs-on: ubuntu-latest
+    outputs:
+      environments: ${{ steps.scope.outputs.environments }}
+    steps:
+      - name: Determine activated preview environments
+        id: scope
+        env:
+          PROD_INFRA_ENABLED: ${{ vars.PROD_INFRA_ENABLED }}
+        run: |
+          case "$PROD_INFRA_ENABLED" in
+            true)
+              echo 'environments=["dev","prod"]' >> "$GITHUB_OUTPUT"
+              echo "Infrastructure previews: dev and prod." >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            false|'')
+              echo 'environments=["dev"]' >> "$GITHUB_OUTPUT"
+              echo "::notice::Production infrastructure is deferred; no production what-if was run."
+              echo "Infrastructure previews: dev only. Production is deferred until platform bootstrap and PROD_INFRA_ENABLED=true; no production what-if was run. Production templates are still compiled in shared CI." >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            *)
+              echo "PROD_INFRA_ENABLED must be true, false or unset." >&2
+              exit 1
+              ;;
+          esac
+
   preview:
+    needs: scope
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false
     strategy:
       fail-fast: false
       matrix:
-        environment: [dev, prod]
+        environment: ${{ fromJSON(needs.scope.outputs.environments) }}
     runs-on: ubuntu-latest
     environment: preview-${{ matrix.environment }}
     permissions:

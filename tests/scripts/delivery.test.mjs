@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
+import { spawnSync } from "node:child_process";
 import { parse } from "yaml";
 import { analyzeWhatIf, publicConfiguration, requireReviewers, validateNextRun, validateRun, verifyBundle, verifyNextRelease } from "../../scripts/delivery.mjs";
 import { updateVersion, versionBadge } from "../../scripts/update-version.mjs";
@@ -278,6 +279,52 @@ test("PR previews are protected, fork-excluded and drift never auto-applies", ()
   assert.equal(preview.on.pull_request_target, undefined);
   assert.ok(preview.jobs.preview.steps.some(step =>
     step.if?.includes("schedule") && step.run?.includes("exit 1")));
+});
+
+test("infrastructure previews always cover dev and include prod only after explicit activation", () => {
+  const preview = workflow("infrastructure-preview");
+  assert.match(preview.jobs.scope.if, /head.repo.fork == false/);
+  assert.equal(preview.jobs.preview.needs, "scope");
+  assert.equal(preview.jobs.preview.strategy.matrix.environment,
+    "${{ fromJSON(needs.scope.outputs.environments) }}");
+  const step = preview.jobs.scope.steps.find(step => step.id === "scope");
+  assert.equal(step.env.PROD_INFRA_ENABLED, "${{ vars.PROD_INFRA_ENABLED }}");
+  const directory = mkdtempSync(join(tmpdir(), "afc-preview-scope-"));
+  try {
+    for (const [value, environments] of [
+      ["", ["dev"]], ["false", ["dev"]], ["true", ["dev", "prod"]], ["typo", null]
+    ]) {
+      const output = join(directory, "output");
+      const summary = join(directory, "summary");
+      writeFileSync(output, "");
+      writeFileSync(summary, "");
+      const result = spawnSync("bash", ["-c", step.run], {
+        env: { ...process.env, PROD_INFRA_ENABLED: value, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary },
+        encoding: "utf8"
+      });
+      assert.equal(result.status, environments ? 0 : 1, result.stderr);
+      if (environments) {
+        assert.deepEqual(JSON.parse(readFileSync(output, "utf8").trim().split("=")[1]), environments);
+        if (value !== "true") assert.match(readFileSync(summary, "utf8"), /no production what-if was run/);
+      } else {
+        assert.equal(readFileSync(output, "utf8"), "");
+      }
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("production promotion fails before provenance or credentials when production is deferred", () => {
+  const steps = workflow("cd-prod").jobs.provenance.steps;
+  const gate = steps[0];
+  assert.equal(gate.env.PROD_INFRA_ENABLED, "${{ vars.PROD_INFRA_ENABLED }}");
+  for (const value of ["", "false", "typo", "true"]) {
+    const result = spawnSync("bash", ["-c", gate.run], {
+      env: { ...process.env, PROD_INFRA_ENABLED: value }, encoding: "utf8"
+    });
+    assert.equal(result.status, value === "true" ? 0 : 1, result.stderr);
+  }
 });
 
 test("all new delivery workflow actions are SHA pinned and credential permissions stay out of validation", () => {

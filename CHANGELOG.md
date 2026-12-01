@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- Published-WASM browser tests wait for intercepted requests before teardown and verify loaded
+  season data, preventing a request from leaking into the following test.
+- Infrastructure preview scope explicitly defers unprovisioned production until
+  `PROD_INFRA_ENABLED=true`; dev previews and production template compilation remain enabled.
+  Production promotion fails closed until activation, without weakening bootstrap or approval checks.
+
 ## [0.1.0-next.1] - 2026-11-30
 
 Initial named **source candidate**, not an Azure release. Acceptance tags and deployment records
