@@ -246,6 +246,12 @@ Weekly drift uses the same protected preview environments, reports differences b
 and does not upload raw evidence. Configure GitHub Actions notifications for failed runs.
 Scheduled runs can wait for approval and do not promise unattended real-time drift detection.
 
+Production infrastructure remains deferred until platform bootstrap is complete. PR and drift
+previews always cover dev; they include prod only when the repository variable
+`PROD_INFRA_ENABLED=true`. With the variable unset or `false`, the scope job explicitly reports
+that no production what-if ran; this is not production acceptance evidence. An invalid value fails
+the scope job. Shared CI still compiles both environments' templates and parameters.
+
 ### Reviewing a release preview
 
 Before approving `infra-dev` or `infra-prod`, use an isolated checkout of the exact source SHA from
@@ -329,6 +335,12 @@ The existing RGs, shared ACR and GitHub identities are platform prerequisites, n
 On a brand-new environment, bootstrap the API managed identity/registry pull role before its first
 private-image activation. The main template adopts and maintains that role thereafter. Initial
 provisioning is an approved platform operation, not a bypass around the release gate.
+
+After production bootstrap, set `PROD_INFRA_ENABLED=true` as a repository variable and dispatch
+`infrastructure-preview` from main. Approve `preview-prod` and require its successful result before
+attempting promotion. The production promotion workflow fails before provenance or cloud access
+while this variable is unset, `false` or invalid. Enabling it does not provision resources, satisfy
+reviewer gates or bypass the existing managed-identity, private-image and fresh-plan checks.
 
 ## 5. Ownership boundaries
 
