@@ -81,9 +81,10 @@ Never upload its raw template/parameters/plan to this public repository's artifa
 Reproduce the exact preview privately for review. Each rollout phase uses protected `infra-dev`
 jobs for preview and apply, checks required reviewers before login, retains only the fingerprint,
 and freshly reproduces it before incremental apply. Raw summaries/templates/parameters/plans stay
-in runner-private temporary files, never public artifacts. Changed/incomplete/ignored managed
-resources fail closed. Bootstrap, registry access and web deployment are separate invocations
-because the stable principal must exist before registry preview.
+in runner-private temporary files, never public artifacts. Changed/incomplete managed resources
+fail closed. Unrelated `Ignore` results are excluded, while each declared resource still must be
+covered by a Create, Modify or NoChange result. Bootstrap, registry access and web deployment are
+separate invocations because the stable principal must exist before registry preview.
 
 ### First Next.js dev rollout and version history
 
@@ -229,9 +230,10 @@ role-assignment names are known during planning; a missing identity fails until 
 Any Create/Modify requires `infra-dev` or `infra-prod` approval. NoChange skips apply. Immediately
 before apply, a fresh what-if must match the approved change fingerprint, including changed property
 values, compiled template and effective parameters. Deletes, unsupported changes, incomplete previews
-and permission failures stop deployment. An `Ignore` is allowed only for a resource type absent from all
-statically enumerated inline templates; every declared resource must appear as Create, Modify or
-NoChange. Linked templates, dynamic types, conditional resources and resource loops fail closed.
+and permission failures stop deployment. `Ignore` results for resources outside the deployment are
+excluded even when they share a declared resource type; every declared resource must still appear as
+Create, Modify or NoChange. Linked templates, dynamic types, conditional resources and resource
+loops fail closed.
 Investigate provider expansion limits or noisy diffs rather than bypassing the gate.
 No Complete-mode deployment or automatic drift remediation is provided.
 
