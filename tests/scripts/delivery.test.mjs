@@ -152,9 +152,12 @@ test("what-if gates every create/modify and fails closed on destructive or incom
   for (const changeType of ["Create", "Modify"]) {
     assert.equal(analyzeWhatIf({ status: "Succeeded", changes: [{ resourceId, changeType }] }, template).changed, true);
   }
-  for (const changeType of ["Delete", "Ignore", "Unsupported", "Deploy", "unknown"]) {
+  for (const changeType of ["Delete", "Unsupported", "Deploy", "unknown"]) {
     assert.throws(() => analyzeWhatIf({ status: "Succeeded", changes: [{ resourceId, changeType }] }, template));
   }
+  assert.throws(() => analyzeWhatIf({
+    status: "Succeeded", changes: [{ resourceId, changeType: "Ignore" }]
+  }, template), /does not cover/);
   for (const result of [{}, { status: "Failed", changes: [] }, { status: "Succeeded" },
     { status: "Succeeded", changes: [], error: { message: "Denied" } },
     { status: "Succeeded", changes: [], diagnostics: [{ message: "truncated" }] },
@@ -163,14 +166,18 @@ test("what-if gates every create/modify and fails closed on destructive or incom
   }
 });
 
-test("what-if permits only ignored types absent from fully enumerated templates", () => {
-  const ignored = "/subscriptions/test/resourceGroups/dev/providers/Microsoft.ManagedIdentity/userAssignedIdentities/other";
+test("what-if ignores unrelated resources even when their type is declared", () => {
+  const ignoredSameType = "/subscriptions/test/resourceGroups/dev/providers/Microsoft.Web/staticSites/other";
+  const ignoredDifferentType = "/subscriptions/test/resourceGroups/dev/providers/Microsoft.ManagedIdentity/userAssignedIdentities/other";
   const result = { status: "Succeeded", changes: [
-    { resourceId, changeType: "NoChange" }, { resourceId: ignored, changeType: "Ignore" }
+    { resourceId, changeType: "NoChange" },
+    { resourceId: ignoredSameType, changeType: "Ignore" },
+    { resourceId: ignoredDifferentType, changeType: "Ignore" }
   ] };
   assert.equal(analyzeWhatIf(result, template).changed, false);
-  assert.throws(() => analyzeWhatIf(result, { resources: [...template.resources,
-    { type: "Microsoft.ManagedIdentity/userAssignedIdentities" }] }));
+  assert.throws(() => analyzeWhatIf({ status: "Succeeded", changes: [
+    { resourceId: ignoredSameType, changeType: "Ignore" }
+  ] }, template), /does not cover/);
   assert.throws(() => analyzeWhatIf({ status: "Succeeded", changes: [] }, template), /does not cover/);
   assert.throws(() => analyzeWhatIf({ status: "Succeeded", changes: [...result.changes, result.changes[0]] }, template), /duplicate/);
   for (const invalid of [

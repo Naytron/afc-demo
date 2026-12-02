@@ -116,9 +116,9 @@ export function analyzeWhatIf(result, template, parameters = {}) {
     const id = change.resourceId.toLowerCase();
     if (ids.has(id)) throw new Error("Infrastructure preview contains duplicate resource IDs.");
     ids.add(id);
-    if (change.changeType === "Ignore" && !expected.has(type)) continue;
+    if (change.changeType === "Ignore") continue;
     if (!["Create", "Modify", "NoChange"].includes(change.changeType) || !expected.has(type)) {
-      throw new Error("Destructive, ignored or unsupported infrastructure changes require manual investigation.");
+      throw new Error("Destructive or unsupported infrastructure changes require manual investigation.");
     }
     seen.set(type, (seen.get(type) ?? 0) + 1);
   }

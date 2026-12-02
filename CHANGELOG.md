@@ -8,6 +8,8 @@ All notable changes to this project are documented here. The format is based on
 
 ### Fixed
 
+- Infrastructure preview classification now ignores unrelated `Ignore` results even when they share
+  a declared resource type, while still requiring every declared resource to be covered.
 - Published-WASM browser tests wait for intercepted requests before teardown and verify loaded
   season data, preventing a request from leaking into the following test.
 - Infrastructure preview scope explicitly defers unprovisioned production until
