@@ -26,13 +26,21 @@ case "$*" in
     esac ;;
   "identity show "*) echo "workflow-principal" ;;
   "identity list "*) echo '[{"id":"/subscriptions/test/resourceGroups/prod/providers/Microsoft.ManagedIdentity/userAssignedIdentities/afc-api-prod","principalId":"api-user-principal","clientId":"api-client"}]' ;;
+  "appconfig list "*)
+    case "${CONFIG_STORE_STATE:-present}" in
+      absent) echo '[]' ;;
+      denied) exit 3 ;;
+      *) echo '["afc-appconfig-prod"]' ;;
+    esac ;;
   "account show "*) echo "test" ;;
   "bicep version"*) echo "Bicep CLI version test" ;;
   "bicep build-params "*) echo '{"templateJson":"{\"resources\":[{\"type\":\"Microsoft.Web/staticSites\"}]}","parametersJson":"{\"$schema\":\"https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#\",\"contentVersion\":\"1.0.0.0\",\"parameters\":{\"environment\":{\"value\":\"dev\"},\"owner\":{\"value\":\"default-owner\"}}}"}' ;;
   "containerapp show "*)
     printf '{"latest":"new","ready":"%s","image":"expected-image","mode":"Single","state":"Succeeded"}' "${API_READY:-new}" ;;
   "role assignment list "*)
-    if [[ "${MISSING_REGISTRY:-false}" = true && "$*" = *"--role AcrPull"* ]]; then echo '[]'
+    if [[ "${CONFIG_STORE_STATE:-present}" = absent && "$*" = *"Microsoft.AppConfiguration/configurationStores/"* ]]; then
+      echo "ResourceNotFound" >&2; exit 3
+    elif [[ "${MISSING_REGISTRY:-false}" = true && "$*" = *"--role AcrPull"* ]]; then echo '[]'
     elif [ "${DUPLICATE_ROLES:-false}" = true ]; then echo '["old-one","old-two"]'
     else echo '["existing-role-guid"]'; fi ;;
   "deployment group what-if "*)
@@ -94,6 +102,13 @@ fi
 API_STATE=absent bash scripts/infrastructure-parameters.sh prod candidate "$temp_dir/prod.parameters.json"
 jq -e '.apiPrincipalId.value == "api-user-principal" and .apiIdentityClientId.value == "api-client" and
   (.apiIdentityId.value | endswith("/afc-api-prod"))' "$temp_dir/prod.parameters.json" > /dev/null
+API_STATE=absent CONFIG_STORE_STATE=absent bash scripts/infrastructure-parameters.sh prod candidate "$temp_dir/prod.parameters.json"
+jq -e '(has("apiConfigurationAssignmentName") | not) and
+  (has("workflowConfigurationAssignmentName") | not) and .registryAssignmentName.value == "existing-role-guid"' \
+  "$temp_dir/prod.parameters.json" > /dev/null
+if API_STATE=absent CONFIG_STORE_STATE=denied bash scripts/infrastructure-parameters.sh prod candidate "$temp_dir/prod.parameters.json"; then
+  echo "Failed configuration store discovery was silently ignored." >&2; exit 1
+fi
 API_STATE=user bash scripts/infrastructure-parameters.sh prod candidate "$temp_dir/prod.parameters.json"
 if API_STATE=absent MISSING_REGISTRY=true bash scripts/infrastructure-parameters.sh prod candidate "$temp_dir/prod.parameters.json"; then
   echo "Core deployment proceeded before API registry access." >&2; exit 1

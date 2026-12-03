@@ -84,9 +84,17 @@ adopt_assignment() {
   fi
 }
 
-# Adopt the existing CLI-created GUIDs instead of creating duplicate role assignments.
-adopt_assignment "$api_principal" "$store_id" "App Configuration Data Reader" apiConfigurationAssignmentName
-adopt_assignment "$workflow_principal" "$store_id" "App Configuration Data Owner" workflowConfigurationAssignmentName
+# Adopt existing GUIDs only when the configuration store already exists.
+stores="$(az appconfig list --resource-group "rg-afc-${environment}" \
+  --query "[?name=='afc-appconfig-${environment}'].name" --output json)"
+if ! jq -e 'type == "array" and length <= 1' <<< "$stores" > /dev/null; then
+  echo "Configuration store discovery returned unexpected results." >&2
+  exit 1
+fi
+if [ "$(jq length <<< "$stores")" -eq 1 ]; then
+  adopt_assignment "$api_principal" "$store_id" "App Configuration Data Reader" apiConfigurationAssignmentName
+  adopt_assignment "$workflow_principal" "$store_id" "App Configuration Data Owner" workflowConfigurationAssignmentName
+fi
 adopt_assignment "$api_principal" "$ACR_RESOURCE_ID" AcrPull registryAssignmentName
 if [ -n "$api_identity_id" ] && ! jq -e '.registryAssignmentName.value | type == "string" and length > 0' "$output" > /dev/null; then
   echo "Approve and apply the production API registry-access phase before core infrastructure." >&2
