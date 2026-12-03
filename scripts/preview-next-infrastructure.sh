@@ -5,6 +5,8 @@ environment="${1:?Usage: preview-next-infrastructure.sh <dev|prod> <identity|acc
 phase="${2:?Phase required}"
 output="${3:?Private output path required}"
 case "$phase" in
+  api-identity) template=infra/next-api-identity.bicep ;;
+  api-access) template=infra/next-web-access.bicep ;;
   identity) template=infra/next-web-identity.bicep ;;
   access) template=infra/next-web-access.bicep ;;
   web) template=infra/next-web.bicep ;;

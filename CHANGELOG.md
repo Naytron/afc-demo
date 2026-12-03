@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- Protected Next.js production promotion of the exact dev-accepted images, including phased API
+  identity bootstrap, reviewed infrastructure previews, deployed acceptance and deployment history.
+
 ### Fixed
 
 - Infrastructure preview classification now ignores unrelated `Ignore` results even when they share

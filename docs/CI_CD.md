@@ -37,13 +37,13 @@ node scripts/delivery.mjs verify-next artifacts/next-candidate "$SOURCE_SHA" "$A
 ```
 
 `next-candidate` is **not** `verified-release`: it has not passed Azure readiness or deployed
-acceptance. The separate `next-deploy.yml` now implements **dev only**, not production promotion.
+acceptance. The separate `next-deploy.yml` implements dev acceptance.
 It rechecks provenance, membership in main and the candidate's product version before cloud login;
 deploys the exact two digests; checks latest-ready single revisions and actual ARM image values;
 then runs version-aware SSR smoke and `npm run test:next:deployed`.
 The same browser acceptance also runs against the Linux AMD64 production container in cloud-free CI.
 Never change `SOURCE_REVISION` on a running old image to satisfy acceptance.
-Production still needs its own protected promotion of retained dev-accepted digests, never a rebuild.
+`next-prod.yml` promotes the retained dev-accepted digests, never a rebuild.
 
 ### Next.js Azure preparation and owner gate
 
@@ -130,7 +130,58 @@ and actual site/API URLs. It marks that receipt successful only after acceptance
 same tag for another commit fails before rollout; bump the version instead. History failures are
 visible and do not roll back an already-accepted application automatically.
 **No GitHub Release is published:** even a prerelease would trigger the existing production
-release workflow. Production Next.js promotion is not implemented or implicitly authorized.
+release workflow.
+
+### Next.js production promotion
+
+The separate manual `next-prod.yml` requires main, protected `prod` and `infra-prod` environments,
+and a successful `next-deploy.yml` run containing `next-accepted-dev`. It verifies that run and the
+original successful candidate run, checks both source commits are in main, and compares the entire
+accepted manifest to the candidate. Every job re-verifies the same manifest fingerprint. It does
+not rebuild images or use the legacy production workflow.
+
+First-time production needs an API identity before the private registry and application resources
+can be deployed. On an empty production resource group, run the following phases in order with the
+same accepted dev run ID; review and approve each infrastructure preview and apply:
+
+```bash
+gh workflow run next-prod.yml --ref main -f dev-run="$DEV_RUN" -f phase=api-identity
+gh workflow run next-prod.yml --ref main -f dev-run="$DEV_RUN" -f phase=api-access
+# Transfer production API deployment ownership before creating or modifying the API.
+gh variable set NEXT_PROD_ENABLED --repo Naytron/afc-demo --body true
+gh workflow run next-prod.yml --ref main -f dev-run="$DEV_RUN" -f phase=core
+gh workflow run next-prod.yml --ref main -f dev-run="$DEV_RUN" -f phase=identity
+gh workflow run next-prod.yml --ref main -f dev-run="$DEV_RUN" -f phase=access
+gh workflow run next-prod.yml --ref main -f dev-run="$DEV_RUN" -f phase=web
+```
+
+Wait for each phase to finish successfully before starting the next. The API user-assigned identity
+is used for registry pull and runtime Azure credentials, avoiding a system-assigned identity
+bootstrap cycle. The core phase refuses to bootstrap without its existing AcrPull assignment.
+Existing system-assigned APIs retain their identity and do not need the first two phases; APIs
+with unexpected or additional identities fail closed rather than being migrated. Infrastructure
+is applied from the reviewed workflow revision on main, not from an older image's source revision.
+The existing Blazor resources in other environments are not modified.
+`NEXT_PROD_ENABLED` is a repository variable that disables the legacy production deployment lane;
+both lanes share the `cd-prod` concurrency group to prevent competing API updates. To restore
+legacy ownership, first review and restore its compatible baseline, then explicitly set it to `false`.
+
+The `infra-prod` identity requires reviewed resource-group deployment permissions, the necessary
+scoped role-assignment permissions, registry-scoped AcrPull assignment permissions, and permission
+to create the registry resource group's nested deployment. The `prod` identity requires application
+update, registry read, and App Configuration data access. Both environments must retain required
+reviewers and main-only branch protection. Verify their OIDC subjects and permissions before running;
+identity existence alone does not grant access. Preview and apply use an explicit subscription,
+retain only a fingerprint, and reject a changed or incomplete what-if. Review the detailed what-if
+in an approved private context before authorizing apply.
+
+The web phase preserves existing configuration values, seeds safe demo defaults where absent,
+activates both accepted digests, checks the latest ready revisions, and runs SSR and browser
+acceptance against the candidate source. Only then does it record a `next-prod` GitHub deployment
+with the dev acceptance link and both image digests. A history failure does not roll back an already
+activated site. Azure RBAC propagation can require retrying a failed phase; do not skip its checks.
+Production provisioning and warm replicas incur Azure costs. Retain the accepted artifact and both
+locked digests for rollback; image rollback does not automatically undo infrastructure changes.
 
 Before a new source candidate, document its version under a matching `CHANGELOG.md` heading, then:
 

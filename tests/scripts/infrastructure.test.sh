@@ -3,7 +3,7 @@ set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 temp_dir="$(mktemp -d)"
-trap 'rm -f "$temp_dir/az" "$temp_dir/sleep" "$temp_dir/calls" "$temp_dir/plan.json" "$temp_dir/plan.json.image" "$temp_dir/plan.json.signature" "$temp_dir/plan.json.parameters.json" "$temp_dir/plan.json.compiled.json" "$temp_dir/plan.json.template.json" "$temp_dir/plan.json.compiled-parameters.json" "$temp_dir/plan.json.fresh" "$temp_dir/plan.json.fresh.image" "$temp_dir/plan.json.fresh.signature" "$temp_dir/plan.json.fresh.parameters.json" "$temp_dir/plan.json.fresh.compiled.json" "$temp_dir/plan.json.fresh.template.json" "$temp_dir/plan.json.fresh.compiled-parameters.json"; rmdir "$temp_dir"' EXIT
+trap 'rm -f "$temp_dir/az" "$temp_dir/sleep" "$temp_dir/calls" "$temp_dir/prod.parameters.json" "$temp_dir/plan.json" "$temp_dir/plan.json.image" "$temp_dir/plan.json.signature" "$temp_dir/plan.json.parameters.json" "$temp_dir/plan.json.compiled.json" "$temp_dir/plan.json.template.json" "$temp_dir/plan.json.compiled-parameters.json" "$temp_dir/plan.json.fresh" "$temp_dir/plan.json.fresh.image" "$temp_dir/plan.json.fresh.signature" "$temp_dir/plan.json.fresh.parameters.json" "$temp_dir/plan.json.fresh.compiled.json" "$temp_dir/plan.json.fresh.template.json" "$temp_dir/plan.json.fresh.compiled-parameters.json"; rmdir "$temp_dir"' EXIT
 export AZ_TEST_LOG="$temp_dir/calls"
 export ACR_RESOURCE_ID="/subscriptions/test/resourceGroups/platform/providers/Microsoft.ContainerRegistry/registries/registry"
 export RESOURCE_OWNER="test-owner" COST_CENTER="test-cost"
@@ -13,16 +13,27 @@ cat > "$temp_dir/az" <<'MOCK'
 set -euo pipefail
 printf '%s\n' "$*" >> "$AZ_TEST_LOG"
 case "$*" in
-  "containerapp list "*".image "*) echo "registry.azurecr.io/afc-api@sha256:existing" ;;
-  "containerapp list "*) echo "${API_PRINCIPAL-api-principal}" ;;
+  "containerapp list "*".image "*)
+    if [ "${API_STATE:-system}" != absent ]; then echo "registry.azurecr.io/afc-api@sha256:existing"; fi ;;
+  "containerapp list "*)
+    case "${API_STATE:-system}" in
+      absent) echo '[]' ;;
+      user) echo '[{"identity":{"type":"UserAssigned","userAssignedIdentities":{"/subscriptions/test/resourcegroups/prod/providers/microsoft.managedidentity/userassignedidentities/afc-api-prod":{}}}}]' ;;
+      other) echo '[{"identity":{"type":"UserAssigned","userAssignedIdentities":{"/other":{}}}}]' ;;
+      combined) echo '[{"identity":{"type":"SystemAssigned, UserAssigned","principalId":"api-principal","userAssignedIdentities":{"/other":{}}}}]' ;;
+      *) if [ -z "${API_PRINCIPAL-api-principal}" ]; then echo '[]'
+         else printf '[{"identity":{"type":"SystemAssigned","principalId":"%s"}}]\n' "${API_PRINCIPAL-api-principal}"; fi ;;
+    esac ;;
   "identity show "*) echo "workflow-principal" ;;
+  "identity list "*) echo '[{"id":"/subscriptions/test/resourceGroups/prod/providers/Microsoft.ManagedIdentity/userAssignedIdentities/afc-api-prod","principalId":"api-user-principal","clientId":"api-client"}]' ;;
   "account show "*) echo "test" ;;
   "bicep version"*) echo "Bicep CLI version test" ;;
   "bicep build-params "*) echo '{"templateJson":"{\"resources\":[{\"type\":\"Microsoft.Web/staticSites\"}]}","parametersJson":"{\"$schema\":\"https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#\",\"contentVersion\":\"1.0.0.0\",\"parameters\":{\"environment\":{\"value\":\"dev\"},\"owner\":{\"value\":\"default-owner\"}}}"}' ;;
   "containerapp show "*)
     printf '{"latest":"new","ready":"%s","image":"expected-image","mode":"Single","state":"Succeeded"}' "${API_READY:-new}" ;;
   "role assignment list "*)
-    if [ "${DUPLICATE_ROLES:-false}" = true ]; then echo '["old-one","old-two"]'
+    if [[ "${MISSING_REGISTRY:-false}" = true && "$*" = *"--role AcrPull"* ]]; then echo '[]'
+    elif [ "${DUPLICATE_ROLES:-false}" = true ]; then echo '["old-one","old-two"]'
     else echo '["existing-role-guid"]'; fi ;;
   "deployment group what-if "*)
     if [ "${PREVIEW_ERROR:-false}" = true ]; then exit 1; fi
@@ -80,6 +91,26 @@ fi
 if API_PRINCIPAL='' bash scripts/preview-infrastructure.sh dev candidate "$temp_dir/plan.json"; then
   echo "Missing API identity was accepted." >&2; exit 1
 fi
+API_STATE=absent bash scripts/infrastructure-parameters.sh prod candidate "$temp_dir/prod.parameters.json"
+jq -e '.apiPrincipalId.value == "api-user-principal" and .apiIdentityClientId.value == "api-client" and
+  (.apiIdentityId.value | endswith("/afc-api-prod"))' "$temp_dir/prod.parameters.json" > /dev/null
+API_STATE=user bash scripts/infrastructure-parameters.sh prod candidate "$temp_dir/prod.parameters.json"
+if API_STATE=absent MISSING_REGISTRY=true bash scripts/infrastructure-parameters.sh prod candidate "$temp_dir/prod.parameters.json"; then
+  echo "Core deployment proceeded before API registry access." >&2; exit 1
+fi
+if API_STATE=other bash scripts/infrastructure-parameters.sh prod candidate "$temp_dir/prod.parameters.json"; then
+  echo "Unexpected existing API identity was migrated without review." >&2; exit 1
+fi
+if API_STATE=combined bash scripts/infrastructure-parameters.sh prod candidate "$temp_dir/prod.parameters.json"; then
+  echo "Additional API identities were removed without review." >&2; exit 1
+fi
+bash scripts/infrastructure-parameters.sh prod candidate "$temp_dir/prod.parameters.json"
+jq -e '.apiPrincipalId.value == "api-principal" and .apiIdentityId.value == ""' "$temp_dir/prod.parameters.json" > /dev/null
+API_STATE=absent bash scripts/preview-infrastructure.sh prod registry.azurecr.io/afc-api@sha256:candidate "$temp_dir/plan.json"
+test "$(cat "$temp_dir/plan.json.image")" = "registry.azurecr.io/afc-api@sha256:candidate"
+jq -e '.apiPrincipalId.value == "api-user-principal" and .apiIdentityClientId.value == "api-client"' \
+  "$temp_dir/plan.json.parameters.json" > /dev/null
+API_STATE=absent bash scripts/apply-infrastructure.sh prod "$temp_dir/plan.json"
 if bash scripts/preview-infrastructure.sh invalid candidate "$temp_dir/plan.json"; then
   echo "Invalid environment was accepted." >&2; exit 1
 fi

@@ -16,6 +16,9 @@ param acrResourceId string
 param alertActionGroupId string = ''
 @description('Principal ID of the bootstrapped API identity, resolved before the infrastructure preview.')
 param apiPrincipalId string = ''
+@description('Optional pre-provisioned API identity for first-time deployments.')
+param apiIdentityId string = ''
+param apiIdentityClientId string = ''
 param apiConfigurationAssignmentName string = guid(resourceGroup().id, 'afc-api-${environment}', 'configuration-reader')
 param workflowConfigurationAssignmentName string = guid(resourceGroup().id, 'afc-gh-${environment}', 'configuration-owner')
 param registryAssignmentName string = guid(acrResourceId, resourceGroup().id, 'afc-api-${environment}', 'AcrPull')
@@ -87,9 +90,18 @@ resource api 'Microsoft.App/containerApps@2024-03-01' = {
   name: 'afc-api-${environment}'
   location: location
   tags: tags
-  identity: {
+  identity: empty(apiIdentityId) ? {
     type: 'SystemAssigned'
+  } : {
+    type: 'UserAssigned'
+    userAssignedIdentities: {
+      '${apiIdentityId}': {}
+    }
   }
+  dependsOn: [
+    apiConfigurationReader
+    registryAccess
+  ]
   properties: {
     managedEnvironmentId: containerEnvironment.id
     configuration: {
@@ -102,7 +114,7 @@ resource api 'Microsoft.App/containerApps@2024-03-01' = {
       registries: [
         {
           server: acrLoginServer
-          identity: 'system'
+          identity: empty(apiIdentityId) ? 'system' : apiIdentityId
         }
       ]
     }
@@ -111,7 +123,7 @@ resource api 'Microsoft.App/containerApps@2024-03-01' = {
         {
           name: 'api'
           image: containerImage
-          env: [
+          env: concat([
             {
               name: 'AppConfiguration__Endpoint'
               value: appConfiguration.properties.endpoint
@@ -120,7 +132,12 @@ resource api 'Microsoft.App/containerApps@2024-03-01' = {
               name: 'APPLICATIONINSIGHTS_CONNECTION_STRING'
               value: applicationInsights.properties.ConnectionString
             }
-          ]
+          ], empty(apiIdentityId) ? [] : [
+            {
+              name: 'AZURE_CLIENT_ID'
+              value: apiIdentityClientId
+            }
+          ])
           resources: {
             cpu: json(environment == 'prod' ? '0.5' : '0.25')
             memory: environment == 'prod' ? '1Gi' : '0.5Gi'
@@ -225,7 +242,7 @@ module registryAccess 'registry-access.bicep' = {
 }
 
 output apiUrl string = 'https://${api.properties.configuration.ingress.fqdn}'
-output apiPrincipalId string = api.identity.principalId
+output apiPrincipalId string = empty(apiIdentityId) ? api.identity.principalId : apiPrincipalId
 output appConfigurationEndpoint string = appConfiguration.properties.endpoint
 output appConfigurationId string = appConfiguration.id
 output staticWebAppName string = web.name

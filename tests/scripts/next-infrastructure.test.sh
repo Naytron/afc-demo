@@ -16,6 +16,12 @@ case "$*" in
     if [ "${MISSING_IDENTITY:-false}" = true ]; then echo '[]'
     else echo '[{"id":"/identity/frontend","principalId":"frontend-principal"}]'; fi ;;
   "role assignment list "*) echo "${ROLE_NAMES:-[]}" ;;
+  "containerapp list "*".{identity:identity}"*)
+    case "${API_STATE:-absent}" in
+      absent) echo '[]' ;;
+      user) echo '[{"identity":{"type":"UserAssigned","userAssignedIdentities":{"/subscriptions/test/resourcegroups/rg-afc-prod/providers/microsoft.managedidentity/userassignedidentities/afc-api-prod":{}}}}]' ;;
+      other) echo '[{"identity":{"type":"SystemAssigned","principalId":"old-principal"}}]' ;;
+    esac ;;
   "containerapp list "*) echo "${CURRENT_IMAGE:-}" ;;
   "containerapp show "*) echo 'afc-api-dev.example.eastus2.azurecontainerapps.io' ;;
   "bicep build "*) echo '{"resources":[{"type":"Microsoft.ManagedIdentity/userAssignedIdentities"}]}' ;;
@@ -58,6 +64,16 @@ if CURRENT_IMAGE="foreign.azurecr.io/afc-web-next:latest" bash scripts/next-infr
 fi
 if bash scripts/next-infrastructure-parameters.sh invalid identity "$temp_dir/parameters.json"; then
   echo "Invalid environment was accepted." >&2; exit 1
+fi
+bash scripts/next-infrastructure-parameters.sh prod api-identity "$temp_dir/parameters.json"
+bash scripts/next-infrastructure-parameters.sh prod api-access "$temp_dir/parameters.json"
+jq -e '.frontendPrincipalId.value == "frontend-principal"' "$temp_dir/parameters.json" >/dev/null
+API_STATE=user bash scripts/next-infrastructure-parameters.sh prod api-identity "$temp_dir/parameters.json"
+if API_STATE=other bash scripts/next-infrastructure-parameters.sh prod api-access "$temp_dir/parameters.json"; then
+  echo "API identity bootstrap attempted to migrate an existing API." >&2; exit 1
+fi
+if bash scripts/next-infrastructure-parameters.sh dev api-identity "$temp_dir/parameters.json"; then
+  echo "Production API bootstrap was allowed in dev." >&2; exit 1
 fi
 if grep -Ev -- '--subscription test' "$AZ_TEST_LOG"; then
   echo "Azure read omitted the explicit subscription." >&2; exit 1

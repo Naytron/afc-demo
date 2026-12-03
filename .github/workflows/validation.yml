@@ -39,6 +39,7 @@ jobs:
           az bicep build --file infra/accounts.bicep
           az bicep build --file infra/registry-access.bicep
           az bicep build --file infra/next-web-identity.bicep
+          az bicep build --file infra/next-api-identity.bicep
           az bicep build --file infra/next-web-access.bicep
           az bicep build --file infra/next-web.bicep
           az bicep build-params --file infra/params.dev.bicepparam
