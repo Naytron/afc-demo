@@ -31,8 +31,8 @@ export function verifyBundle(directory, expectedSha) {
   return manifest;
 }
 
-export function verifyNextRelease(manifest, expectedSha, registry, runId) {
-  const { version } = readJson(new URL("../src/afc-web-next/package.json", import.meta.url));
+export function verifyNextRelease(manifest, expectedSha, registry, runId, sourceVersion) {
+  const version = sourceVersion ?? readJson(new URL("../src/afc-web-next/package.json", import.meta.url)).version;
   if (!/^[a-z0-9]+\.azurecr\.io$/.test(registry) ||
       manifest.version !== 2 || manifest.frontend !== "nextjs" ||
       manifest.appVersion !== version ||
@@ -56,6 +56,25 @@ export function validateNextRun(run, expectedSha, runId) {
       !shaPattern.test(expectedSha) || !/^[1-9][0-9]*$/.test(runId) || run.head_sha !== expectedSha ||
       String(run.id) !== runId || run.status !== "completed" || run.conclusion !== "success") {
     throw new Error("Next.js release must come from the exact successful main-branch next-release run.");
+  }
+}
+
+export function validateNextDevAcceptance(run, expectedSha, runId) {
+  if (run.event !== "workflow_dispatch" || run.head_branch !== "main" ||
+      run.path !== ".github/workflows/next-deploy.yml" ||
+      !shaPattern.test(expectedSha) || !/^[1-9][0-9]*$/.test(runId) ||
+      run.head_sha !== expectedSha || String(run.id) !== runId ||
+      run.status !== "completed" || run.conclusion !== "success") {
+    throw new Error("Production requires the exact successful main-branch Next.js dev acceptance run.");
+  }
+}
+
+export function verifyNextAccepted(accepted, candidate, expectedSha, registry, sourceVersion) {
+  const runId = accepted.runId;
+  verifyNextRelease(accepted, expectedSha, registry, runId, sourceVersion);
+  verifyNextRelease(candidate, expectedSha, registry, runId, sourceVersion);
+  if (JSON.stringify(canonical(accepted)) !== JSON.stringify(canonical(candidate))) {
+    throw new Error("The dev-accepted bundle does not match the published candidate.");
   }
 }
 
@@ -168,6 +187,12 @@ function main([command, ...args]) {
       break;
     case "verify-next-run":
       validateNextRun(readJson(args[0]), args[1], args[2]);
+      break;
+    case "verify-next-dev-run":
+      validateNextDevAcceptance(readJson(args[0]), args[1], args[2]);
+      break;
+    case "verify-next-accepted":
+      verifyNextAccepted(readJson(args[0]), readJson(args[1]), args[2], args[3], args[4]);
       break;
     case "verify-run":
       validateRun(readJson(args[0]), args[1]);

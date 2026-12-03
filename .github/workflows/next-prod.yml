@@ -1,0 +1,292 @@
+name: Next.js production promotion
+
+on:
+  workflow_dispatch:
+    inputs:
+      dev-run:
+        description: Successful Next.js dev rollout with a next-accepted-dev artifact
+        required: true
+        type: string
+      phase:
+        description: Run api-identity, api-access, core, identity, access and web in order
+        required: true
+        type: choice
+        options: [api-identity, api-access, core, identity, access, web]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: cd-prod
+  cancel-in-progress: false
+
+jobs:
+  provenance:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: prod
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
+      registry: ${{ steps.source.outputs.registry }}
+      manifest_hash: ${{ steps.source.outputs.manifest_hash }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@3235b876344d2a9aa001b8d1453c930bba69e610 # v3.9.1
+        with:
+          node-version: 24
+      - name: Require production review and verify the accepted candidate
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEV_RUN: ${{ inputs.dev-run }}
+          REGISTRY: ${{ vars.ACR_LOGIN_SERVER }}
+          PHASE: ${{ inputs.phase }}
+          NEXT_PROD_ENABLED: ${{ vars.NEXT_PROD_ENABLED }}
+        run: |
+          set -euo pipefail
+          if [[ "$PHASE" = core || "$PHASE" = web ]] && [ "$NEXT_PROD_ENABLED" != true ]; then
+            echo "Set repository variable NEXT_PROD_ENABLED=true before transferring production API ownership." >&2
+            exit 1
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/environments/prod" > "$RUNNER_TEMP/environment.json"
+          node scripts/delivery.mjs reviewers "$RUNNER_TEMP/environment.json"
+          bash scripts/get-next-accepted.sh "$DEV_RUN" "$REGISTRY" "$RUNNER_TEMP/release"
+          echo "sha=$(cat "$RUNNER_TEMP/release/source-sha")" >> "$GITHUB_OUTPUT"
+          echo "registry=$REGISTRY" >> "$GITHUB_OUTPUT"
+          echo "manifest_hash=$(sha256sum "$RUNNER_TEMP/release/accepted/release.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+  preview:
+    needs: provenance
+    runs-on: ubuntu-latest
+    environment: infra-prod
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@3235b876344d2a9aa001b8d1453c930bba69e610 # v3.9.1
+        with:
+          node-version: 24
+      - name: Require review and reverify accepted images
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEV_RUN: ${{ inputs.dev-run }}
+          REGISTRY: ${{ needs.provenance.outputs.registry }}
+          MANIFEST_HASH: ${{ needs.provenance.outputs.manifest_hash }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/environments/infra-prod" > "$RUNNER_TEMP/environment.json"
+          node scripts/delivery.mjs reviewers "$RUNNER_TEMP/environment.json"
+          bash scripts/get-next-accepted.sh "$DEV_RUN" "$REGISTRY" "$RUNNER_TEMP/release"
+          echo "$MANIFEST_HASH  $RUNNER_TEMP/release/accepted/release.json" | sha256sum --check
+      - uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5 # v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Preview the selected phase privately
+        env:
+          PHASE: ${{ inputs.phase }}
+          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          ACR_RESOURCE_ID: ${{ vars.ACR_RESOURCE_ID }}
+          REGISTRY: ${{ needs.provenance.outputs.registry }}
+          RESOURCE_OWNER: ${{ vars.RESOURCE_OWNER }}
+          COST_CENTER: ${{ vars.COST_CENTER }}
+          ALERT_ACTION_GROUP_ID: ${{ vars.ALERT_ACTION_GROUP_ID }}
+        run: |
+          set -euo pipefail
+          [[ "$ACR_RESOURCE_ID" == "/subscriptions/$AZURE_SUBSCRIPTION_ID/"* ]]
+          [[ "${ACR_RESOURCE_ID##*/}.azurecr.io" == "$REGISTRY" ]]
+          az() { command az "$@" --subscription "$AZURE_SUBSCRIPTION_ID"; }
+          export -f az
+          export NEXT_WEB_IMAGE="$(jq -r .webImage "$RUNNER_TEMP/release/accepted/release.json")"
+          if [ "$PHASE" = core ]; then
+            image="$(jq -r .apiImage "$RUNNER_TEMP/release/accepted/release.json")"
+            bash scripts/preview-infrastructure.sh prod "$image" "$RUNNER_TEMP/plan" > "$RUNNER_TEMP/plan.summary"
+          else
+            bash scripts/preview-next-infrastructure.sh prod "$PHASE" "$RUNNER_TEMP/plan"
+          fi
+          echo "Preview fingerprint: $(cat "$RUNNER_TEMP/plan.signature")"
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
+        with:
+          name: next-prod-infrastructure-fingerprint
+          path: ${{ runner.temp }}/plan.signature
+          retention-days: 7
+          if-no-files-found: error
+
+  infrastructure:
+    needs: [provenance, preview]
+    runs-on: ubuntu-latest
+    environment: infra-prod
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@3235b876344d2a9aa001b8d1453c930bba69e610 # v3.9.1
+        with:
+          node-version: 24
+      - name: Verify the approved fingerprint and accepted images
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEV_RUN: ${{ inputs.dev-run }}
+          REGISTRY: ${{ needs.provenance.outputs.registry }}
+          MANIFEST_HASH: ${{ needs.provenance.outputs.manifest_hash }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/environments/infra-prod" > "$RUNNER_TEMP/environment.json"
+          node scripts/delivery.mjs reviewers "$RUNNER_TEMP/environment.json"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --name next-prod-infrastructure-fingerprint --dir "$RUNNER_TEMP/approved"
+          bash scripts/get-next-accepted.sh "$DEV_RUN" "$REGISTRY" "$RUNNER_TEMP/release"
+          echo "$MANIFEST_HASH  $RUNNER_TEMP/release/accepted/release.json" | sha256sum --check
+      - uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5 # v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Reproduce the approved preview and apply
+        env:
+          PHASE: ${{ inputs.phase }}
+          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          ACR_RESOURCE_ID: ${{ vars.ACR_RESOURCE_ID }}
+          REGISTRY: ${{ needs.provenance.outputs.registry }}
+          RESOURCE_OWNER: ${{ vars.RESOURCE_OWNER }}
+          COST_CENTER: ${{ vars.COST_CENTER }}
+          ALERT_ACTION_GROUP_ID: ${{ vars.ALERT_ACTION_GROUP_ID }}
+        run: |
+          set -euo pipefail
+          [[ "$ACR_RESOURCE_ID" == "/subscriptions/$AZURE_SUBSCRIPTION_ID/"* ]]
+          [[ "${ACR_RESOURCE_ID##*/}.azurecr.io" == "$REGISTRY" ]]
+          az() { command az "$@" --subscription "$AZURE_SUBSCRIPTION_ID"; }
+          export -f az
+          export NEXT_WEB_IMAGE="$(jq -r .webImage "$RUNNER_TEMP/release/accepted/release.json")"
+          if [ "$PHASE" = core ]; then
+            jq -r .apiImage "$RUNNER_TEMP/release/accepted/release.json" > "$RUNNER_TEMP/approved/plan.image"
+            bash scripts/apply-infrastructure.sh prod "$RUNNER_TEMP/approved/plan" > "$RUNNER_TEMP/apply.summary"
+          else
+            bash scripts/apply-next-infrastructure.sh prod "$PHASE" "$RUNNER_TEMP/approved/plan.signature"
+          fi
+
+  application:
+    needs: [provenance, infrastructure]
+    if: inputs.phase == 'web'
+    runs-on: ubuntu-latest
+    environment: prod
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    outputs:
+      site: ${{ steps.activate.outputs.site }}
+      api: ${{ steps.activate.outputs.api }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@3235b876344d2a9aa001b8d1453c930bba69e610 # v3.9.1
+        with:
+          node-version: 24
+      - name: Reverify production gate and accepted images
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEV_RUN: ${{ inputs.dev-run }}
+          REGISTRY: ${{ needs.provenance.outputs.registry }}
+          MANIFEST_HASH: ${{ needs.provenance.outputs.manifest_hash }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/environments/prod" > "$RUNNER_TEMP/environment.json"
+          node scripts/delivery.mjs reviewers "$RUNNER_TEMP/environment.json"
+          bash scripts/get-next-accepted.sh "$DEV_RUN" "$REGISTRY" "$RUNNER_TEMP/release"
+          echo "$MANIFEST_HASH  $RUNNER_TEMP/release/accepted/release.json" | sha256sum --check
+      - uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5 # v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Configure production and activate exact images
+        id: activate
+        env:
+          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          ACR_NAME: ${{ vars.ACR_NAME }}
+          REGISTRY: ${{ needs.provenance.outputs.registry }}
+        run: |
+          set -euo pipefail
+          [[ "${ACR_NAME}.azurecr.io" == "$REGISTRY" ]]
+          az() { command az "$@" --subscription "$AZURE_SUBSCRIPTION_ID"; }
+          export -f az
+          bash scripts/configure-app-configuration.sh rg-afc-prod prod
+          for pair in api:apiImage web-next:webImage; do
+            component="${pair%%:*}"
+            image="$(jq -r ".${pair#*:}" "$RUNNER_TEMP/release/accepted/release.json")"
+            az acr repository show --name "$ACR_NAME" --image "${image#*/}" --output none
+            az containerapp update --resource-group rg-afc-prod --name "afc-$component-prod" --image "$image" --output none
+            bash scripts/wait-api.sh prod "$image" "$component"
+          done
+          for pair in site:web-next api:api; do
+            fqdn="$(az containerapp show --resource-group rg-afc-prod --name "afc-${pair#*:}-prod" \
+              --query properties.configuration.ingress.fqdn --output tsv)"
+            [[ "$fqdn" =~ ^[a-z0-9.-]+\.azurecontainerapps\.io$ ]]
+            echo "${pair%%:*}=https://$fqdn" >> "$GITHUB_OUTPUT"
+          done
+      - name: Verify SSR, revision, version and browser journeys
+        env:
+          BASE_URL: ${{ steps.activate.outputs.site }}
+          API_URL: ${{ steps.activate.outputs.api }}
+          EXPECTED_COMMIT: ${{ needs.provenance.outputs.sha }}
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/source" "$EXPECTED_COMMIT"
+          cd "$RUNNER_TEMP/source"
+          node scripts/smoke-next.mjs "$BASE_URL" "$API_URL" "$EXPECTED_COMMIT"
+          npm ci --ignore-scripts
+          npx playwright install --with-deps chromium
+          npm run test:next:deployed
+      - name: Retain browser failure evidence
+        if: failure()
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
+        with:
+          name: next-prod-browser
+          path: ${{ runner.temp }}/source/test-results/next-deployed
+          retention-days: 7
+
+  history:
+    needs: [provenance, application]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+      deployments: write
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@3235b876344d2a9aa001b8d1453c930bba69e610 # v3.9.1
+        with:
+          node-version: 24
+      - name: Record verified production deployment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEV_RUN: ${{ inputs.dev-run }}
+          SOURCE_SHA: ${{ needs.provenance.outputs.sha }}
+          ACR_LOGIN_SERVER: ${{ needs.provenance.outputs.registry }}
+          MANIFEST_HASH: ${{ needs.provenance.outputs.manifest_hash }}
+          SITE: ${{ needs.application.outputs.site }}
+          API: ${{ needs.application.outputs.api }}
+        run: |
+          set -euo pipefail
+          bash scripts/get-next-accepted.sh "$DEV_RUN" "$ACR_LOGIN_SERVER" "$RUNNER_TEMP/release"
+          echo "$MANIFEST_HASH  $RUNNER_TEMP/release/accepted/release.json" | sha256sum --check
+          export SOURCE_RUN="$(jq -r .runId "$RUNNER_TEMP/release/accepted/release.json")"
+          export SOURCE_VERSION="$(git show "${SOURCE_SHA}:src/afc-web-next/package.json" | jq -r .version)"
+          node scripts/record-next-deployment.mjs record-prod "$RUNNER_TEMP/release/accepted/release.json" "$SITE" "$API"

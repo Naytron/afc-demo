@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
 import { parse } from "yaml";
-import { analyzeWhatIf, publicConfiguration, requireReviewers, validateNextRun, validateRun, verifyBundle, verifyNextRelease } from "../../scripts/delivery.mjs";
+import { analyzeWhatIf, publicConfiguration, requireReviewers, validateNextDevAcceptance, validateNextRun, validateRun, verifyBundle, verifyNextAccepted, verifyNextRelease } from "../../scripts/delivery.mjs";
 import { updateVersion, versionBadge } from "../../scripts/update-version.mjs";
 import { recordNextDeployment } from "../../scripts/record-next-deployment.mjs";
 
@@ -86,6 +86,19 @@ test("accepted history binds the version tag and permanent deployment record wit
   assert.equal(calls[3].body.state, "success");
   assert.equal(calls[3].body.environment_url, options.site);
   assert.ok(calls.every(call => !call.path.includes("/releases")));
+  const productionCalls = [];
+  await recordNextDeployment(manifest, {
+    ...options, environment: "next-prod", devRunUrl: "https://github.com/Naytron/afc-demo/actions/runs/321",
+  }, async (path, body) => {
+    productionCalls.push({ path, body });
+    return !body ? { object: { sha } } : path.endsWith("/deployments") ? { id: 790 } : {};
+  });
+  assert.equal(productionCalls[1].body.environment, "next-prod");
+  assert.equal(productionCalls[1].body.production_environment, true);
+  assert.equal(productionCalls[1].body.payload.devAcceptanceRun, "https://github.com/Naytron/afc-demo/actions/runs/321");
+  assert.equal(productionCalls[2].body.state, "success");
+  await assert.rejects(recordNextDeployment(manifest, { ...options, environment: "next-prod" },
+    async () => null), /must already identify/);
   const writes = [];
   await assert.rejects(recordNextDeployment(manifest, options, async (_path, body) => {
     if (body) writes.push(body);
@@ -104,6 +117,28 @@ test("Next.js and legacy release provenance cannot be interchanged", () => {
     { head_sha: "b".repeat(40) }, { status: "in_progress" }, { event: "pull_request" }]) {
     assert.throws(() => validateNextRun({ ...next, ...patch }, sha, "123"));
   }
+});
+
+test("production acceptance requires a successful main-branch dev rollout and the exact candidate", () => {
+  const dev = { ...run, event: "workflow_dispatch", path: ".github/workflows/next-deploy.yml", id: 456 };
+  assert.doesNotThrow(() => validateNextDevAcceptance(dev, sha, "456"));
+  for (const patch of [
+    { event: "push" }, { head_branch: "feature" }, { path: ".github/workflows/next-release.yml" },
+    { id: 457 }, { head_sha: "b".repeat(40) }, { status: "in_progress" }, { conclusion: "failure" }
+  ]) assert.throws(() => validateNextDevAcceptance({ ...dev, ...patch }, sha, "456"));
+  const manifest = {
+    version: 2, frontend: "nextjs", appVersion, commit: sha, apiImage: image,
+    webImage: `registry.azurecr.io/afc-web-next@sha256:${"c".repeat(64)}`, runId: "123",
+  };
+  assert.doesNotThrow(() => verifyNextAccepted(manifest, { ...manifest }, sha, "registry.azurecr.io"));
+  assert.throws(() => verifyNextAccepted({ ...manifest,
+    webImage: `registry.azurecr.io/afc-web-next@sha256:${"d".repeat(64)}` },
+    manifest, sha, "registry.azurecr.io"), /does not match/);
+  assert.throws(() => verifyNextAccepted({ ...manifest, runId: "124" }, manifest, sha, "registry.azurecr.io"));
+  assert.throws(() => verifyNextAccepted(manifest, { ...manifest, extra: true }, sha, "registry.azurecr.io"));
+  const old = { ...manifest, appVersion: "0.0.1" };
+  assert.doesNotThrow(() => verifyNextAccepted(old, old, sha, "registry.azurecr.io", "0.0.1"));
+  assert.throws(() => verifyNextAccepted(old, old, sha, "registry.azurecr.io"));
 });
 
 test("only successful main-push dev runs can be promoted", () => {
@@ -335,7 +370,7 @@ test("production promotion fails before provenance or credentials when productio
 });
 
 test("all new delivery workflow actions are SHA pinned and credential permissions stay out of validation", () => {
-  for (const name of ["ci", "validation", "cd-dev", "cd-prod", "deploy", "infrastructure-preview", "next-release", "next-deploy"]) {
+  for (const name of ["ci", "validation", "cd-dev", "cd-prod", "deploy", "infrastructure-preview", "next-release", "next-deploy", "next-prod"]) {
     const value = workflow(name);
     for (const job of Object.values(value.jobs)) {
       for (const step of job.steps ?? []) {
@@ -345,6 +380,46 @@ test("all new delivery workflow actions are SHA pinned and credential permission
   }
   assert.deepEqual(workflow("validation").permissions, { contents: "read" });
   assert.deepEqual(workflow("cd-dev").permissions, { contents: "read" });
+});
+
+test("Next.js production promotes only the exact accepted images through reviewed phases", () => {
+  const next = workflow("next-prod");
+  assert.equal(next.on.push, undefined);
+  assert.equal(workflow("cd-prod").jobs.provenance.if, "vars.NEXT_PROD_ENABLED != 'true'");
+  assert.match(commands(next.jobs.provenance), /NEXT_PROD_ENABLED.*!= true/);
+  const gate = next.jobs.provenance.steps.find(step => step.id === "source").run.split("gh api")[0];
+  for (const [phase, enabled, expected] of [
+    ["api-identity", "", 0], ["api-access", "", 0], ["core", "", 1], ["web", "false", 1],
+    ["core", "true", 0], ["web", "true", 0],
+  ]) {
+    const result = spawnSync("bash", ["-c", gate], {
+      env: { ...process.env, PHASE: phase, NEXT_PROD_ENABLED: enabled }, encoding: "utf8",
+    });
+    assert.equal(result.status, expected, result.stderr);
+  }
+  assert.deepEqual(next.on.workflow_dispatch.inputs.phase.options, ["api-identity", "api-access", "core", "identity", "access", "web"]);
+  assert.equal(next.jobs.provenance.if, "github.ref == 'refs/heads/main'");
+  assert.equal(next.concurrency.group, workflow("cd-prod").concurrency.group);
+  for (const job of [next.jobs.provenance, next.jobs.preview, next.jobs.infrastructure, next.jobs.application]) {
+    assert.match(commands(job), /get-next-accepted.sh/);
+    assert.match(commands(job), /delivery.mjs reviewers/);
+    if (job !== next.jobs.provenance) assert.match(commands(job), /sha256sum --check/);
+    const login = job.steps.findIndex(step => step.uses?.startsWith("azure/login@"));
+    if (login >= 0) assert.ok(job.steps.findIndex(step => step.run?.includes("delivery.mjs reviewers")) < login);
+  }
+  assert.equal(next.jobs.preview.environment, "infra-prod");
+  assert.equal(next.jobs.infrastructure.environment, "infra-prod");
+  assert.match(commands(next.jobs.infrastructure), /apply-infrastructure.sh/);
+  assert.match(commands(next.jobs.infrastructure), /apply-next-infrastructure.sh/);
+  assert.deepEqual(next.jobs.application.needs, ["provenance", "infrastructure"]);
+  assert.equal(next.jobs.application.if, "inputs.phase == 'web'");
+  assert.match(commands(next.jobs.application), /wait-api.sh prod "\$image" "\$component"/);
+  assert.match(commands(next.jobs.application), /test:next:deployed/);
+  assert.deepEqual(next.jobs.history.needs, ["provenance", "application"]);
+  assert.match(commands(next.jobs.history), /record-next-deployment.mjs record-prod/);
+  assert.doesNotMatch(JSON.stringify(next), /acr build|dotnet publish|SOURCE_REVISION=/);
+  const artifact = next.jobs.preview.steps.find(step => step.uses?.startsWith("actions/upload-artifact@"));
+  assert.equal(artifact.with.path, "${{ runner.temp }}/plan.signature");
 });
 
 test("Next.js dev rollout cannot skip source, approval, fresh preview or deployed acceptance gates", () => {

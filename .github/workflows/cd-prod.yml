@@ -20,6 +20,7 @@ concurrency:
 
 jobs:
   provenance:
+    if: vars.NEXT_PROD_ENABLED != 'true'
     runs-on: ubuntu-latest
     outputs:
       sha: ${{ steps.source.outputs.sha }}
