@@ -134,28 +134,41 @@ release workflow.
 
 ### Next.js production promotion
 
-The separate manual `next-prod.yml` requires main, protected `prod` and `infra-prod` environments,
+The manual `next-prod-rollout.yml` requires main, protected `prod` and `infra-prod` environments,
 and a successful `next-deploy.yml` run containing `next-accepted-dev`. It verifies that run and the
 original successful candidate run, checks both source commits are in main, and compares the entire
 accepted manifest to the candidate. Every job re-verifies the same manifest fingerprint. It does
 not rebuild images or use the legacy production workflow.
 
 First-time production needs an API identity before the private registry and application resources
-can be deployed. On an empty production resource group, run the following phases in order with the
-same accepted dev run ID; review and approve each infrastructure preview and apply:
+can be deployed. Start one orchestrated rollout at `api-identity` for an empty production resource
+group, or resume at the first phase that needs to be retried. The rollout advances through
+`api-identity`, `api-access`, `core`, `identity`, `access` and `web` in order, stopping on failure
+or cancellation:
 
 ```bash
-gh workflow run next-prod.yml --ref main -f dev-run="$DEV_RUN" -f phase=api-identity
-gh workflow run next-prod.yml --ref main -f dev-run="$DEV_RUN" -f phase=api-access
-# Transfer production API deployment ownership before creating or modifying the API.
+# Transfer production API deployment ownership before the core phase.
 gh variable set NEXT_PROD_ENABLED --repo Naytron/afc-demo --body true
-gh workflow run next-prod.yml --ref main -f dev-run="$DEV_RUN" -f phase=core
-gh workflow run next-prod.yml --ref main -f dev-run="$DEV_RUN" -f phase=identity
-gh workflow run next-prod.yml --ref main -f dev-run="$DEV_RUN" -f phase=access
-gh workflow run next-prod.yml --ref main -f dev-run="$DEV_RUN" -f phase=web
+gh workflow run next-prod-rollout.yml --ref main -f dev-run="$DEV_RUN" -f start-phase=api-identity
 ```
 
-Wait for each phase to finish successfully before starting the next. The API user-assigned identity
+For an existing deployment, routine image promotion starts at `web`; it does not automatically
+reconcile earlier infrastructure phases:
+
+```bash
+gh workflow run next-prod-rollout.yml --ref main -f dev-run="$DEV_RUN" -f start-phase=web
+```
+
+The workflow summary shows each phase's result. Each executed phase retains protected `infra-prod`
+approvals for preview and apply; web activation additionally requires `prod` approval. Candidate
+provenance is checked with the preview, rather than requiring a separate production approval.
+Bootstrap may therefore require several approvals: later plans depend on resources created by earlier
+phases and cannot safely be approved as a single preview. For a failed or partially applied phase,
+investigate the Azure state and start a new rollout at that phase; the fresh what-if and fingerprint
+check still require review. The phase workflow `next-prod.yml` remains available for individually
+reviewed recovery. Both paths serialize against the legacy production deployment.
+
+The API user-assigned identity
 is used for registry pull and runtime Azure credentials, avoiding a system-assigned identity
 bootstrap cycle. The core phase refuses to bootstrap without its existing AcrPull assignment.
 Existing system-assigned APIs retain their identity and do not need the first two phases; APIs
