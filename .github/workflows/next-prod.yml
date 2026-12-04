@@ -12,20 +12,36 @@ on:
         required: true
         type: choice
         options: [api-identity, api-access, core, identity, access, web]
+  workflow_call:
+    inputs:
+      dev-run:
+        required: true
+        type: string
+      phase:
+        required: true
+        type: string
+      orchestrated:
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
   actions: read
 
 concurrency:
-  group: cd-prod
+  group: ${{ inputs.orchestrated && github.workflow_ref == format('{0}/.github/workflows/next-prod-rollout.yml@refs/heads/main', github.repository) && format('next-prod-phase-{0}', github.run_id) || 'cd-prod' }}
   cancel-in-progress: false
 
 jobs:
-  provenance:
+  preview:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    environment: prod
+    environment: infra-prod
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
     outputs:
       sha: ${{ steps.source.outputs.sha }}
       registry: ${{ steps.source.outputs.registry }}
@@ -37,7 +53,7 @@ jobs:
       - uses: actions/setup-node@3235b876344d2a9aa001b8d1453c930bba69e610 # v3.9.1
         with:
           node-version: 24
-      - name: Require production review and verify the accepted candidate
+      - name: Require protected environments and verify the accepted candidate
         id: source
         env:
           GH_TOKEN: ${{ github.token }}
@@ -47,44 +63,23 @@ jobs:
           NEXT_PROD_ENABLED: ${{ vars.NEXT_PROD_ENABLED }}
         run: |
           set -euo pipefail
+          case "$PHASE" in
+            api-identity|api-access|core|identity|access|web) ;;
+            *) echo "Invalid production phase." >&2; exit 1 ;;
+          esac
           if [[ "$PHASE" = core || "$PHASE" = web ]] && [ "$NEXT_PROD_ENABLED" != true ]; then
             echo "Set repository variable NEXT_PROD_ENABLED=true before transferring production API ownership." >&2
             exit 1
           fi
           gh api "repos/$GITHUB_REPOSITORY/environments/prod" > "$RUNNER_TEMP/environment.json"
           node scripts/delivery.mjs reviewers "$RUNNER_TEMP/environment.json"
+          gh api "repos/$GITHUB_REPOSITORY/environments/infra-prod" > "$RUNNER_TEMP/environment.json"
+          node scripts/delivery.mjs reviewers "$RUNNER_TEMP/environment.json"
           bash scripts/get-next-accepted.sh "$DEV_RUN" "$REGISTRY" "$RUNNER_TEMP/release"
           echo "sha=$(cat "$RUNNER_TEMP/release/source-sha")" >> "$GITHUB_OUTPUT"
           echo "registry=$REGISTRY" >> "$GITHUB_OUTPUT"
           echo "manifest_hash=$(sha256sum "$RUNNER_TEMP/release/accepted/release.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
-  preview:
-    needs: provenance
-    runs-on: ubuntu-latest
-    environment: infra-prod
-    permissions:
-      contents: read
-      actions: read
-      id-token: write
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-node@3235b876344d2a9aa001b8d1453c930bba69e610 # v3.9.1
-        with:
-          node-version: 24
-      - name: Require review and reverify accepted images
-        env:
-          GH_TOKEN: ${{ github.token }}
-          DEV_RUN: ${{ inputs.dev-run }}
-          REGISTRY: ${{ needs.provenance.outputs.registry }}
-          MANIFEST_HASH: ${{ needs.provenance.outputs.manifest_hash }}
-        run: |
-          set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/environments/infra-prod" > "$RUNNER_TEMP/environment.json"
-          node scripts/delivery.mjs reviewers "$RUNNER_TEMP/environment.json"
-          bash scripts/get-next-accepted.sh "$DEV_RUN" "$REGISTRY" "$RUNNER_TEMP/release"
-          echo "$MANIFEST_HASH  $RUNNER_TEMP/release/accepted/release.json" | sha256sum --check
       - uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5 # v2
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
@@ -95,7 +90,7 @@ jobs:
           PHASE: ${{ inputs.phase }}
           AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
           ACR_RESOURCE_ID: ${{ vars.ACR_RESOURCE_ID }}
-          REGISTRY: ${{ needs.provenance.outputs.registry }}
+          REGISTRY: ${{ steps.source.outputs.registry }}
           RESOURCE_OWNER: ${{ vars.RESOURCE_OWNER }}
           COST_CENTER: ${{ vars.COST_CENTER }}
           ALERT_ACTION_GROUP_ID: ${{ vars.ALERT_ACTION_GROUP_ID }}
@@ -115,13 +110,14 @@ jobs:
           echo "Preview fingerprint: $(cat "$RUNNER_TEMP/plan.signature")"
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
         with:
-          name: next-prod-infrastructure-fingerprint
+          name: next-prod-infrastructure-fingerprint-${{ inputs.phase }}
           path: ${{ runner.temp }}/plan.signature
           retention-days: 7
           if-no-files-found: error
+          overwrite: true
 
   infrastructure:
-    needs: [provenance, preview]
+    needs: preview
     runs-on: ubuntu-latest
     environment: infra-prod
     permissions:
@@ -139,14 +135,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           DEV_RUN: ${{ inputs.dev-run }}
-          REGISTRY: ${{ needs.provenance.outputs.registry }}
-          MANIFEST_HASH: ${{ needs.provenance.outputs.manifest_hash }}
+          REGISTRY: ${{ needs.preview.outputs.registry }}
+          MANIFEST_HASH: ${{ needs.preview.outputs.manifest_hash }}
+          PHASE: ${{ inputs.phase }}
         run: |
           set -euo pipefail
           gh api "repos/$GITHUB_REPOSITORY/environments/infra-prod" > "$RUNNER_TEMP/environment.json"
           node scripts/delivery.mjs reviewers "$RUNNER_TEMP/environment.json"
           gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
-            --name next-prod-infrastructure-fingerprint --dir "$RUNNER_TEMP/approved"
+            --name "next-prod-infrastructure-fingerprint-$PHASE" --dir "$RUNNER_TEMP/approved"
           bash scripts/get-next-accepted.sh "$DEV_RUN" "$REGISTRY" "$RUNNER_TEMP/release"
           echo "$MANIFEST_HASH  $RUNNER_TEMP/release/accepted/release.json" | sha256sum --check
       - uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5 # v2
@@ -159,7 +156,7 @@ jobs:
           PHASE: ${{ inputs.phase }}
           AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
           ACR_RESOURCE_ID: ${{ vars.ACR_RESOURCE_ID }}
-          REGISTRY: ${{ needs.provenance.outputs.registry }}
+          REGISTRY: ${{ needs.preview.outputs.registry }}
           RESOURCE_OWNER: ${{ vars.RESOURCE_OWNER }}
           COST_CENTER: ${{ vars.COST_CENTER }}
           ALERT_ACTION_GROUP_ID: ${{ vars.ALERT_ACTION_GROUP_ID }}
@@ -178,7 +175,7 @@ jobs:
           fi
 
   application:
-    needs: [provenance, infrastructure]
+    needs: [preview, infrastructure]
     if: inputs.phase == 'web'
     runs-on: ubuntu-latest
     environment: prod
@@ -200,12 +197,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           DEV_RUN: ${{ inputs.dev-run }}
-          REGISTRY: ${{ needs.provenance.outputs.registry }}
-          MANIFEST_HASH: ${{ needs.provenance.outputs.manifest_hash }}
+          REGISTRY: ${{ needs.preview.outputs.registry }}
+          PROD_REGISTRY: ${{ vars.ACR_LOGIN_SERVER }}
+          MANIFEST_HASH: ${{ needs.preview.outputs.manifest_hash }}
         run: |
           set -euo pipefail
           gh api "repos/$GITHUB_REPOSITORY/environments/prod" > "$RUNNER_TEMP/environment.json"
           node scripts/delivery.mjs reviewers "$RUNNER_TEMP/environment.json"
+          [[ "$PROD_REGISTRY" == "$REGISTRY" ]]
           bash scripts/get-next-accepted.sh "$DEV_RUN" "$REGISTRY" "$RUNNER_TEMP/release"
           echo "$MANIFEST_HASH  $RUNNER_TEMP/release/accepted/release.json" | sha256sum --check
       - uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5 # v2
@@ -218,7 +217,7 @@ jobs:
         env:
           AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
           ACR_NAME: ${{ vars.ACR_NAME }}
-          REGISTRY: ${{ needs.provenance.outputs.registry }}
+          REGISTRY: ${{ needs.preview.outputs.registry }}
         run: |
           set -euo pipefail
           [[ "${ACR_NAME}.azurecr.io" == "$REGISTRY" ]]
@@ -242,7 +241,7 @@ jobs:
         env:
           BASE_URL: ${{ steps.activate.outputs.site }}
           API_URL: ${{ steps.activate.outputs.api }}
-          EXPECTED_COMMIT: ${{ needs.provenance.outputs.sha }}
+          EXPECTED_COMMIT: ${{ needs.preview.outputs.sha }}
         run: |
           set -euo pipefail
           git worktree add --detach "$RUNNER_TEMP/source" "$EXPECTED_COMMIT"
@@ -260,7 +259,7 @@ jobs:
           retention-days: 7
 
   history:
-    needs: [provenance, application]
+    needs: [preview, application]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -278,9 +277,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           DEV_RUN: ${{ inputs.dev-run }}
-          SOURCE_SHA: ${{ needs.provenance.outputs.sha }}
-          ACR_LOGIN_SERVER: ${{ needs.provenance.outputs.registry }}
-          MANIFEST_HASH: ${{ needs.provenance.outputs.manifest_hash }}
+          SOURCE_SHA: ${{ needs.preview.outputs.sha }}
+          ACR_LOGIN_SERVER: ${{ needs.preview.outputs.registry }}
+          MANIFEST_HASH: ${{ needs.preview.outputs.manifest_hash }}
           SITE: ${{ needs.application.outputs.site }}
           API: ${{ needs.application.outputs.api }}
         run: |

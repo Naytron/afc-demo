@@ -1,0 +1,128 @@
+name: Next.js production rollout
+
+on:
+  workflow_dispatch:
+    inputs:
+      dev-run:
+        description: Successful Next.js dev rollout with a next-accepted-dev artifact
+        required: true
+        type: string
+      start-phase:
+        description: Start at web for routine releases, or resume a reviewed bootstrap phase
+        required: true
+        type: choice
+        default: web
+        options: [api-identity, api-access, core, identity, access, web]
+
+permissions:
+  contents: write
+  actions: read
+  deployments: write
+  id-token: write
+
+concurrency:
+  group: cd-prod
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Check rollout prerequisites
+        env:
+          DEV_RUN: ${{ inputs.dev-run }}
+          NEXT_PROD_ENABLED: ${{ vars.NEXT_PROD_ENABLED }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/main ]] || { echo "Production rollout requires main." >&2; exit 1; }
+          [[ "$DEV_RUN" =~ ^[1-9][0-9]*$ ]] || { echo "A numeric dev rollout ID is required." >&2; exit 1; }
+          [[ "$NEXT_PROD_ENABLED" == true ]] || {
+            echo "Set NEXT_PROD_ENABLED=true after reviewing production ownership." >&2; exit 1;
+          }
+
+  api-identity:
+    needs: preflight
+    if: github.ref == 'refs/heads/main' && inputs.start-phase == 'api-identity'
+    uses: ./.github/workflows/next-prod.yml
+    with:
+      dev-run: ${{ inputs.dev-run }}
+      phase: api-identity
+      orchestrated: true
+
+  api-access:
+    needs: [preflight, api-identity]
+    if: ${{ always() && !cancelled() && github.ref == 'refs/heads/main' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && (needs.api-identity.result == 'success' || (needs.api-identity.result == 'skipped' && inputs.start-phase == 'api-access')) && contains(fromJSON('["api-identity","api-access"]'), inputs.start-phase) }}
+    uses: ./.github/workflows/next-prod.yml
+    with:
+      dev-run: ${{ inputs.dev-run }}
+      phase: api-access
+      orchestrated: true
+
+  core:
+    needs: [preflight, api-identity, api-access]
+    if: ${{ always() && !cancelled() && github.ref == 'refs/heads/main' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && (needs.api-access.result == 'success' || (needs.api-access.result == 'skipped' && inputs.start-phase == 'core')) && contains(fromJSON('["api-identity","api-access","core"]'), inputs.start-phase) }}
+    uses: ./.github/workflows/next-prod.yml
+    with:
+      dev-run: ${{ inputs.dev-run }}
+      phase: core
+      orchestrated: true
+
+  identity:
+    needs: [preflight, api-identity, api-access, core]
+    if: ${{ always() && !cancelled() && github.ref == 'refs/heads/main' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && (needs.core.result == 'success' || (needs.core.result == 'skipped' && inputs.start-phase == 'identity')) && contains(fromJSON('["api-identity","api-access","core","identity"]'), inputs.start-phase) }}
+    uses: ./.github/workflows/next-prod.yml
+    with:
+      dev-run: ${{ inputs.dev-run }}
+      phase: identity
+      orchestrated: true
+
+  access:
+    needs: [preflight, api-identity, api-access, core, identity]
+    if: ${{ always() && !cancelled() && github.ref == 'refs/heads/main' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && (needs.identity.result == 'success' || (needs.identity.result == 'skipped' && inputs.start-phase == 'access')) && contains(fromJSON('["api-identity","api-access","core","identity","access"]'), inputs.start-phase) }}
+    uses: ./.github/workflows/next-prod.yml
+    with:
+      dev-run: ${{ inputs.dev-run }}
+      phase: access
+      orchestrated: true
+
+  web:
+    needs: [preflight, api-identity, api-access, core, identity, access]
+    if: ${{ always() && !cancelled() && github.ref == 'refs/heads/main' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && (needs.access.result == 'success' || (needs.access.result == 'skipped' && inputs.start-phase == 'web')) && contains(fromJSON('["api-identity","api-access","core","identity","access","web"]'), inputs.start-phase) }}
+    uses: ./.github/workflows/next-prod.yml
+    with:
+      dev-run: ${{ inputs.dev-run }}
+      phase: web
+      orchestrated: true
+
+  summary:
+    if: ${{ always() }}
+    needs: [preflight, api-identity, api-access, core, identity, access, web]
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Summarize rollout
+        env:
+          START_PHASE: ${{ inputs.start-phase }}
+          PREFLIGHT: ${{ needs.preflight.result }}
+          API_IDENTITY: ${{ needs.api-identity.result }}
+          API_ACCESS: ${{ needs.api-access.result }}
+          CORE: ${{ needs.core.result }}
+          IDENTITY: ${{ needs.identity.result }}
+          ACCESS: ${{ needs.access.result }}
+          WEB: ${{ needs.web.result }}
+        run: |
+          {
+            echo "## Production rollout"
+            echo "Started at: \`$START_PHASE\`"
+            echo "| Phase | Result |"
+            echo "| --- | --- |"
+            echo "| Preflight | $PREFLIGHT |"
+            echo "| API identity | $API_IDENTITY |"
+            echo "| API registry access | $API_ACCESS |"
+            echo "| Core | $CORE |"
+            echo "| Web identity | $IDENTITY |"
+            echo "| Web registry access | $ACCESS |"
+            echo "| Web activation and acceptance | $WEB |"
+            echo "On failure, investigate the failed phase and start a new rollout from that phase."
+          } >> "$GITHUB_STEP_SUMMARY"

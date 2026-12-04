@@ -83,7 +83,7 @@ resource usersContributor 'Microsoft.DocumentDB/databaseAccounts/sqlRoleAssignme
 }
 
 resource vault 'Microsoft.KeyVault/vaults@2023-07-01' = {
-  name: 'afc-kv-${environment}-${uniqueString(resourceGroup().id)}'
+  name: 'afc-kv-${environment == 'prod' ? 'prd' : environment}-${uniqueString(resourceGroup().id)}'
   location: location
   tags: tags
   properties: {

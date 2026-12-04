@@ -370,7 +370,7 @@ test("production promotion fails before provenance or credentials when productio
 });
 
 test("all new delivery workflow actions are SHA pinned and credential permissions stay out of validation", () => {
-  for (const name of ["ci", "validation", "cd-dev", "cd-prod", "deploy", "infrastructure-preview", "next-release", "next-deploy", "next-prod"]) {
+  for (const name of ["ci", "validation", "cd-dev", "cd-prod", "deploy", "infrastructure-preview", "next-release", "next-deploy", "next-prod", "next-prod-rollout"]) {
     const value = workflow(name);
     for (const job of Object.values(value.jobs)) {
       for (const step of job.steps ?? []) {
@@ -386,11 +386,11 @@ test("Next.js production promotes only the exact accepted images through reviewe
   const next = workflow("next-prod");
   assert.equal(next.on.push, undefined);
   assert.equal(workflow("cd-prod").jobs.provenance.if, "vars.NEXT_PROD_ENABLED != 'true'");
-  assert.match(commands(next.jobs.provenance), /NEXT_PROD_ENABLED.*!= true/);
-  const gate = next.jobs.provenance.steps.find(step => step.id === "source").run.split("gh api")[0];
+  assert.match(commands(next.jobs.preview), /NEXT_PROD_ENABLED.*!= true/);
+  const gate = next.jobs.preview.steps.find(step => step.id === "source").run.split("gh api")[0];
   for (const [phase, enabled, expected] of [
     ["api-identity", "", 0], ["api-access", "", 0], ["core", "", 1], ["web", "false", 1],
-    ["core", "true", 0], ["web", "true", 0],
+    ["core", "true", 0], ["web", "true", 0], ["invalid", "true", 1],
   ]) {
     const result = spawnSync("bash", ["-c", gate], {
       env: { ...process.env, PHASE: phase, NEXT_PROD_ENABLED: enabled }, encoding: "utf8",
@@ -398,28 +398,83 @@ test("Next.js production promotes only the exact accepted images through reviewe
     assert.equal(result.status, expected, result.stderr);
   }
   assert.deepEqual(next.on.workflow_dispatch.inputs.phase.options, ["api-identity", "api-access", "core", "identity", "access", "web"]);
-  assert.equal(next.jobs.provenance.if, "github.ref == 'refs/heads/main'");
-  assert.equal(next.concurrency.group, workflow("cd-prod").concurrency.group);
-  for (const job of [next.jobs.provenance, next.jobs.preview, next.jobs.infrastructure, next.jobs.application]) {
+  assert.equal(next.jobs.preview.if, "github.ref == 'refs/heads/main'");
+  assert.match(next.concurrency.group, /next-prod-rollout\.yml@refs\/heads\/main/);
+  assert.match(next.concurrency.group, /inputs\.orchestrated/);
+  assert.match(next.concurrency.group, /github\.run_id/);
+  assert.match(next.concurrency.group, /'cd-prod'/);
+  for (const job of [next.jobs.preview, next.jobs.infrastructure, next.jobs.application]) {
     assert.match(commands(job), /get-next-accepted.sh/);
     assert.match(commands(job), /delivery.mjs reviewers/);
-    if (job !== next.jobs.provenance) assert.match(commands(job), /sha256sum --check/);
+    if (job !== next.jobs.preview) assert.match(commands(job), /sha256sum --check/);
     const login = job.steps.findIndex(step => step.uses?.startsWith("azure/login@"));
     if (login >= 0) assert.ok(job.steps.findIndex(step => step.run?.includes("delivery.mjs reviewers")) < login);
   }
   assert.equal(next.jobs.preview.environment, "infra-prod");
   assert.equal(next.jobs.infrastructure.environment, "infra-prod");
+  assert.equal(next.jobs.infrastructure.needs, "preview");
   assert.match(commands(next.jobs.infrastructure), /apply-infrastructure.sh/);
   assert.match(commands(next.jobs.infrastructure), /apply-next-infrastructure.sh/);
-  assert.deepEqual(next.jobs.application.needs, ["provenance", "infrastructure"]);
+  assert.deepEqual(next.jobs.application.needs, ["preview", "infrastructure"]);
   assert.equal(next.jobs.application.if, "inputs.phase == 'web'");
+  assert.match(commands(next.jobs.application), /\[\[ "\$PROD_REGISTRY" == "\$REGISTRY" \]\]/);
   assert.match(commands(next.jobs.application), /wait-api.sh prod "\$image" "\$component"/);
   assert.match(commands(next.jobs.application), /test:next:deployed/);
-  assert.deepEqual(next.jobs.history.needs, ["provenance", "application"]);
+  assert.deepEqual(next.jobs.history.needs, ["preview", "application"]);
   assert.match(commands(next.jobs.history), /record-next-deployment.mjs record-prod/);
   assert.doesNotMatch(JSON.stringify(next), /acr build|dotnet publish|SOURCE_REVISION=/);
   const artifact = next.jobs.preview.steps.find(step => step.uses?.startsWith("actions/upload-artifact@"));
   assert.equal(artifact.with.path, "${{ runner.temp }}/plan.signature");
+  assert.equal(artifact.with.name, "next-prod-infrastructure-fingerprint-${{ inputs.phase }}");
+  assert.equal(artifact.with.overwrite, true);
+  assert.match(commands(next.jobs.infrastructure), /next-prod-infrastructure-fingerprint-\$PHASE/);
+});
+
+test("production rollout resumes in order without advancing past failed or cancelled phases", () => {
+  const rollout = workflow("next-prod-rollout");
+  const phases = ["api-identity", "api-access", "core", "identity", "access", "web"];
+  assert.equal(rollout.concurrency.group, workflow("cd-prod").concurrency.group);
+  assert.equal(rollout.concurrency["cancel-in-progress"], false);
+  assert.deepEqual(rollout.on.workflow_dispatch.inputs["start-phase"].options, phases);
+  assert.equal(rollout.on.workflow_dispatch.inputs["start-phase"].default, "web");
+  const preflight = commands(rollout.jobs.preflight);
+  for (const [ref, run, enabled, expected] of [
+    ["refs/heads/main", "123", "true", 0],
+    ["refs/heads/feature", "123", "true", 1],
+    ["refs/heads/main", "bad", "true", 1],
+    ["refs/heads/main", "123", "", 1],
+  ]) {
+    const result = spawnSync("bash", ["-c", preflight], {
+      env: { ...process.env, GITHUB_REF: ref, DEV_RUN: run, NEXT_PROD_ENABLED: enabled },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, expected, result.stderr);
+  }
+  for (const [index, phase] of phases.entries()) {
+    const job = rollout.jobs[phase];
+    assert.equal(job.uses, "./.github/workflows/next-prod.yml");
+    assert.equal(job.with["dev-run"], "${{ inputs.dev-run }}");
+    assert.equal(job.with.phase, phase);
+    assert.equal(job.with.orchestrated, true);
+    assert.match(job.if, /github\.ref == 'refs\/heads\/main'/);
+    if (index === 0) {
+      assert.equal(job.needs, "preflight");
+      assert.match(job.if, /inputs\.start-phase == 'api-identity'/);
+      continue;
+    }
+    assert.deepEqual(job.needs, ["preflight", ...phases.slice(0, index)]);
+    assert.match(job.if, /!cancelled\(\)/);
+    assert.match(job.if, /!contains\(needs\.\*\.result, 'failure'\)/);
+    assert.match(job.if, /!contains\(needs\.\*\.result, 'cancelled'\)/);
+    const previous = phases[index - 1];
+    assert.ok(job.if.includes(`needs.${previous}.result == 'success'`));
+    assert.ok(job.if.includes(`needs.${previous}.result == 'skipped' && inputs.start-phase == '${phase}'`));
+    const starts = job.if.match(/fromJSON\('([^']+)'\)/);
+    assert.ok(starts, `${phase} must define its eligible start phases`);
+    assert.deepEqual(JSON.parse(starts[1]), phases.slice(0, index + 1));
+  }
+  assert.deepEqual(rollout.jobs.summary.needs, ["preflight", ...phases]);
+  assert.match(commands(rollout.jobs.summary), /investigate the failed phase/);
 });
 
 test("Next.js dev rollout cannot skip source, approval, fresh preview or deployed acceptance gates", () => {

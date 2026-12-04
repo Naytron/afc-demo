@@ -33,6 +33,7 @@ jobs:
           bash tests/scripts/infrastructure.test.sh
           bash tests/scripts/next-infrastructure.test.sh
           bash tests/scripts/smoke.test.sh
+          node --test tests/scripts/vault-names.test.mjs
       - name: Compile infrastructure and environment parameters
         run: |
           az bicep build --file infra/main.bicep
