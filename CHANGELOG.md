@@ -13,6 +13,9 @@ All notable changes to this project are documented here. The format is based on
 
 ### Fixed
 
+- Updated Blazor WebAssembly and its authentication package to 10.0.16 so the app and component
+  tests restore patched `Microsoft.Extensions.Validation` for GHSA-rqwp-67g9-2w53 without
+  suppressing NuGet audit or warnings-as-errors.
 - Infrastructure preview classification now ignores unrelated `Ignore` results even when they share
   a declared resource type, while still requiring every declared resource to be covered.
 - Published-WASM browser tests wait for intercepted requests before teardown and verify loaded
