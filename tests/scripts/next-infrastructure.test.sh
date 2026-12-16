@@ -13,17 +13,23 @@ cat > "$temp_dir/az" <<'MOCK'
 set -euo pipefail
 printf '%s\n' "$*" >> "$AZ_TEST_LOG"
 case "$*" in
+  "account show "*"--query state "*) echo "${SUBSCRIPTION_STATE:-Enabled}" ;;
   "monitor action-group show "*) echo true ;;
   "resource list "*) echo "${MONITORS:-[]}" ;;
   "identity list "*)
     if [ "${MISSING_IDENTITY:-false}" = true ]; then echo '[]'
     else echo '[{"id":"/identity/frontend","principalId":"frontend-principal"}]'; fi ;;
   "role assignment list "*) echo "${ROLE_NAMES:-[]}" ;;
-  "containerapp list "*".{identity:identity}"*)
+  "containerapp list "*"afc-api-prod"*)
+    if [ "${API_STATE:-absent}" = absent ]; then echo '[]'
+    elif [[ "$*" == *"identity:identity"* ]]; then echo '[{"identity":null}]'
+    else echo '["afc-api-prod"]'; fi ;;
+  "containerapp show "*"identity:identity"*)
+    [[ "$*" == *"--name afc-api-prod "* && "$*" == *"--resource-group rg-afc-prod "* ]]
     case "${API_STATE:-absent}" in
-      absent) echo '[]' ;;
-      user) echo '[{"identity":{"type":"UserAssigned","userAssignedIdentities":{"/subscriptions/test/resourcegroups/rg-afc-prod/providers/microsoft.managedidentity/userassignedidentities/afc-api-prod":{}}}}]' ;;
-      other) echo '[{"identity":{"type":"SystemAssigned","principalId":"old-principal"}}]' ;;
+      absent|denied) exit 3 ;;
+      user) echo '{"name":"afc-api-prod","identity":{"type":"UserAssigned","userAssignedIdentities":{"/subscriptions/test/resourcegroups/rg-afc-prod/providers/microsoft.managedidentity/userassignedidentities/afc-api-prod":{}}}}' ;;
+      other) echo '{"name":"afc-api-prod","identity":{"type":"SystemAssigned","principalId":"old-principal"}}' ;;
     esac ;;
   "containerapp list "*) echo "${CURRENT_IMAGE:-}" ;;
   "containerapp show "*) echo 'afc-api-dev.example.eastus2.azurecontainerapps.io' ;;
@@ -78,6 +84,9 @@ bash scripts/next-infrastructure-parameters.sh prod api-identity "$temp_dir/para
 bash scripts/next-infrastructure-parameters.sh prod api-access "$temp_dir/parameters.json"
 jq -e '.frontendPrincipalId.value == "frontend-principal"' "$temp_dir/parameters.json" >/dev/null
 API_STATE=user bash scripts/next-infrastructure-parameters.sh prod api-identity "$temp_dir/parameters.json"
+if API_STATE=denied bash scripts/next-infrastructure-parameters.sh prod api-access "$temp_dir/parameters.json"; then
+  echo "Failed API read was treated as an empty environment." >&2; exit 1
+fi
 if API_STATE=other bash scripts/next-infrastructure-parameters.sh prod api-access "$temp_dir/parameters.json"; then
   echo "API identity bootstrap attempted to migrate an existing API." >&2; exit 1
 fi

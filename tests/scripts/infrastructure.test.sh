@@ -14,21 +14,38 @@ cat > "$temp_dir/az" <<'MOCK'
 set -euo pipefail
 printf '%s\n' "$*" >> "$AZ_TEST_LOG"
 case "$*" in
-  "containerapp list "*".image "*)
-    if [ "${API_STATE:-system}" != absent ]; then echo "registry.azurecr.io/afc-api@sha256:existing"; fi ;;
   "containerapp list "*)
     env=dev
     if [[ "$*" == *"rg-afc-prod"* ]]; then env=prod; fi
     case "${API_STATE:-system}" in
       absent) echo '[]' ;;
-      user) echo '[{"endpoints":["https://afc-appconfig-prod-v2.azconfig.io"],"identity":{"type":"UserAssigned","userAssignedIdentities":{"/subscriptions/test/resourcegroups/prod/providers/microsoft.managedidentity/userassignedidentities/afc-api-prod":{}}}}]' ;;
-      other) echo '[{"identity":{"type":"UserAssigned","userAssignedIdentities":{"/other":{}}}}]' ;;
-      combined) echo '[{"identity":{"type":"SystemAssigned, UserAssigned","principalId":"api-principal","userAssignedIdentities":{"/other":{}}}}]' ;;
-      *) if [ -z "${API_PRINCIPAL-api-principal}" ]; then echo '[]'
-         else printf '[{"endpoints":["https://afc-appconfig-%s%s.azconfig.io"],"identity":{"type":"SystemAssigned","principalId":"%s"}}]\n' "$env" "${STORE_SUFFIX--v2}" "${API_PRINCIPAL-api-principal}"; fi ;;
+      list-denied) exit 3 ;;
+      duplicate) echo '["afc-api-prod","afc-api-prod"]' ;;
+      multiple) printf '[]\n[]\n' ;;
+      *) # A collection result can identify the app without returning its identity or template.
+        if [[ "$*" == *"identity:identity"* ]]; then echo '[{"identity":null,"endpoints":null}]'
+        elif [[ "$*" == *".name "* ]]; then printf '["afc-api-%s"]\n' "$env"
+        fi ;;
     esac ;;
+  "containerapp show "*"identity:identity"*)
+    env=dev
+    if [[ "$*" == *"rg-afc-prod"* ]]; then env=prod; fi
+    app="afc-api-$env"
+    [[ "$*" == *"--resource-group rg-afc-$env "* && "$*" == *"--name $app "* ]]
+    case "${API_STATE:-system}" in
+      absent|show-denied) exit 3 ;;
+      empty) exit 0 ;;
+      wrong-app) app="afc-web-next-$env"; identity='{"type":"SystemAssigned","principalId":"wrong-app-principal"}' ;;
+      missing) identity=null ;;
+      user) identity='{"type":"UserAssigned","userAssignedIdentities":{"/subscriptions/test/resourcegroups/rg-afc-prod/providers/microsoft.managedidentity/userassignedidentities/afc-api-prod":{}}}' ;;
+      other) identity='{"type":"UserAssigned","userAssignedIdentities":{"/other":{}}}' ;;
+      combined) identity='{"type":"SystemAssigned, UserAssigned","principalId":"api-principal","userAssignedIdentities":{"/other":{}}}' ;;
+      *) identity="{\"type\":\"SystemAssigned\",\"principalId\":\"${API_PRINCIPAL-api-principal}\"}" ;;
+    esac
+    printf '{"name":"%s","identity":%s,"image":"%s","endpoints":["https://afc-appconfig-%s%s.azconfig.io"]}\n' \
+      "$app" "$identity" "${API_IMAGE-registry.azurecr.io/afc-api@sha256:existing}" "$env" "${STORE_SUFFIX--v2}" ;;
   "identity show "*) echo "workflow-principal" ;;
-  "identity list "*) echo '[{"id":"/subscriptions/test/resourceGroups/prod/providers/Microsoft.ManagedIdentity/userAssignedIdentities/afc-api-prod","principalId":"api-user-principal","clientId":"api-client"}]' ;;
+  "identity list "*) echo '[{"id":"/subscriptions/test/resourceGroups/rg-afc-prod/providers/Microsoft.ManagedIdentity/userAssignedIdentities/afc-api-prod","principalId":"api-user-principal","clientId":"api-client"}]' ;;
   "appconfig list "*)
     env=dev
     if [[ "$*" == *"rg-afc-prod"* ]]; then env=prod; fi
@@ -38,6 +55,7 @@ case "$*" in
       legacy) printf '[{"name":"afc-appconfig-%s","sku":"Standard"}]' "$env" ;;
       *) printf '[{"name":"afc-appconfig-%s","sku":"Standard"},{"name":"afc-appconfig-%s-v2","sku":"Developer"}]' "$env" "$env" ;;
     esac ;;
+  "account show "*"--query state "*) echo "${SUBSCRIPTION_STATE:-Enabled}" ;;
   "account show "*) echo "test" ;;
   "monitor action-group show "*) echo "${NOTIFICATIONS_ENABLED:-true}" ;;
   "consumption budget list "*) echo "${BUDGETS:-[]}" ;;
@@ -121,6 +139,9 @@ fi
 if RESOURCE_OWNER=other-owner bash scripts/apply-infrastructure.sh dev "$temp_dir/plan.json"; then
   echo "Changed parameters were applied without new approval." >&2; exit 1
 fi
+if API_IMAGE=registry.azurecr.io/afc-api@sha256:changed bash scripts/apply-infrastructure.sh dev "$temp_dir/plan.json"; then
+  echo "A new API image was ignored during the fresh preview." >&2; exit 1
+fi
 if grep -q 'deployment group create' "$AZ_TEST_LOG"; then
   echo "Changed parameters reached deployment." >&2; exit 1
 fi
@@ -137,6 +158,27 @@ fi
 if API_PRINCIPAL='' bash scripts/preview-infrastructure.sh dev candidate "$temp_dir/plan.json"; then
   echo "Missing API identity was accepted." >&2; exit 1
 fi
+if API_STATE=absent bash scripts/preview-infrastructure.sh dev candidate "$temp_dir/plan.json"; then
+  echo "A missing dev API was allowed to bootstrap." >&2; exit 1
+fi
+: > "$AZ_TEST_LOG"
+if SUBSCRIPTION_STATE=Disabled bash scripts/preview-infrastructure.sh dev candidate "$temp_dir/plan.json"; then
+  echo "Disabled subscription reached infrastructure preview." >&2; exit 1
+fi
+if grep -q 'containerapp ' "$AZ_TEST_LOG"; then
+  echo "Disabled subscription was mistaken for an API identity issue." >&2; exit 1
+fi
+for state in list-denied duplicate multiple show-denied empty wrong-app missing; do
+  if API_STATE="$state" bash scripts/preview-infrastructure.sh prod candidate "$temp_dir/plan.json"; then
+    echo "Invalid API discovery ($state) allowed production bootstrap." >&2; exit 1
+  fi
+done
+if API_STATE=user API_IMAGE='' bash scripts/preview-infrastructure.sh prod candidate "$temp_dir/plan.json"; then
+  echo "Missing deployed image fell back to the bootstrap image." >&2; exit 1
+fi
+if grep -q 'deployment group' "$AZ_TEST_LOG"; then
+  echo "Unverified API metadata reached a deployment operation." >&2; exit 1
+fi
 API_STATE=absent bash scripts/infrastructure-parameters.sh prod candidate "$temp_dir/prod.parameters.json"
 jq -e '.apiPrincipalId.value == "api-user-principal" and .apiIdentityClientId.value == "api-client" and
   (.apiIdentityId.value | endswith("/afc-api-prod"))' "$temp_dir/prod.parameters.json" > /dev/null
@@ -148,6 +190,8 @@ if API_STATE=absent CONFIG_STORE_STATE=denied bash scripts/infrastructure-parame
   echo "Failed configuration store discovery was silently ignored." >&2; exit 1
 fi
 API_STATE=user bash scripts/infrastructure-parameters.sh prod candidate "$temp_dir/prod.parameters.json"
+jq -e '.apiPrincipalId.value == "api-user-principal" and .apiIdentityClientId.value == "api-client" and
+  .containerImage.value == "registry.azurecr.io/afc-api@sha256:existing"' "$temp_dir/prod.parameters.json" >/dev/null
 if API_STATE=absent MISSING_REGISTRY=true bash scripts/infrastructure-parameters.sh prod candidate "$temp_dir/prod.parameters.json"; then
   echo "Core deployment proceeded before API registry access." >&2; exit 1
 fi

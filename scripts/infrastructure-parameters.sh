@@ -2,7 +2,7 @@
 set -euo pipefail
 
 environment="${1:?Environment required}"
-image="${2:?Image required}"
+candidate_image="${2:?Image required}"
 output="${3:?Output file required}"
 case "$environment" in
   dev|prod) ;;
@@ -16,8 +16,7 @@ if [[ ! "$ACR_RESOURCE_ID" =~ ^/subscriptions/[^/]+/resourceGroups/[^/]+/provide
   exit 1
 fi
 registry_name="${ACR_RESOURCE_ID##*/}"
-api_info="$(az containerapp list --resource-group "rg-afc-${environment}" \
-  --query "[?name=='afc-api-${environment}'].{identity:identity,endpoints:properties.template.containers[0].env[?name=='AppConfiguration__Endpoint'].value}" --output json)"
+api_info="$(bash scripts/api-infrastructure-state.sh "$environment")"
 api_principal="$(jq -r '.[0].identity.principalId // empty' <<< "$api_info")"
 api_identity_id=""
 api_identity_client_id=""
@@ -52,6 +51,10 @@ if [ -z "$api_principal" ]; then
     exit 1
   fi
 fi
+image="$(jq -er --arg candidate "$candidate_image" '
+  if length == 0 then $candidate
+  elif (.[0].image | type == "string" and length > 0) then .[0].image
+  else error("Cannot preserve the existing API image; refusing infrastructure preview") end' <<< "$api_info")"
 workflow_principal="$(az identity show --name "afc-gh-${environment}" --resource-group "rg-afc-${environment}" \
   --query principalId --output tsv)"
 test -n "$workflow_principal"

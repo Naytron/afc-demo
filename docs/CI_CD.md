@@ -277,8 +277,12 @@ Each release previews the exact source Bicep in incremental mode. The currently 
 is used for infrastructure planning/apply; the application step exclusively owns image updates.
 This also keeps scheduled drift reports from treating every intentional image release as drift.
 Existing CLI-created RBAC GUIDs are discovered and adopted; duplicate exact-scope assignments fail
-instead of being silently consolidated. The existing API identity is resolved before what-if so
-role-assignment names are known during planning; a missing identity fails until bootstrap.
+instead of being silently consolidated. Before what-if, check that the selected subscription is
+`Enabled`; a successful OIDC login alone does not establish this. The API inventory determines
+existence only. `az containerapp show` reads the named app's identity, image and configuration
+endpoint together. A failed or incomplete read never authorizes bootstrap or identity migration.
+Only an absent production API can use the candidate image with its pre-provisioned identity and
+registry access. Dev requires the existing system-assigned principal.
 
 Any Create/Modify requires `infra-dev` or `infra-prod` approval. NoChange skips apply. Immediately
 before apply, a fresh what-if must match the approved change fingerprint, including changed property

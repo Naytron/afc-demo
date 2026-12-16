@@ -17,12 +17,8 @@ esac
 : "${RESOURCE_OWNER:?RESOURCE_OWNER required}"
 : "${COST_CENTER:?COST_CENTER required}"
 
-# Preserve the deployed image during infrastructure changes; releases own image updates.
-image="$(az containerapp list --resource-group "rg-afc-${environment}" \
-  --query "[?name=='afc-api-${environment}'].properties.template.containers[0].image | [0]" --output tsv)"
-image="${image:-$candidate_image}"
-printf '%s' "$image" > "${output}.image"
-bash scripts/infrastructure-parameters.sh "$environment" "$image" "${output}.parameters.json"
+bash scripts/infrastructure-parameters.sh "$environment" "$candidate_image" "${output}.parameters.json"
+jq -ej '.containerImage.value' "${output}.parameters.json" > "${output}.image"
 az bicep version
 az bicep build-params --file "infra/params.${environment}.bicepparam" --stdout > "${output}.compiled.json"
 jq '.templateJson | fromjson' "${output}.compiled.json" > "${output}.template.json"

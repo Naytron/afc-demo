@@ -14,8 +14,7 @@ fi
 : "${COST_CENTER:?COST_CENTER required}"
 
 if [[ "$phase" = api-* ]]; then
-  api_info="$(az containerapp list --subscription "$AZURE_SUBSCRIPTION_ID" --resource-group "rg-afc-${environment}" \
-    --query "[?name=='afc-api-${environment}'].{identity:identity}" --output json)"
+  api_info="$(bash scripts/api-infrastructure-state.sh "$environment" --subscription "$AZURE_SUBSCRIPTION_ID")"
   expected="/subscriptions/${AZURE_SUBSCRIPTION_ID}/resourceGroups/rg-afc-${environment}/providers/Microsoft.ManagedIdentity/userAssignedIdentities/afc-api-${environment}"
   if ! jq -e --arg identity "$expected" \
     'length == 0 or (length == 1 and .[0].identity.type == "UserAssigned" and
