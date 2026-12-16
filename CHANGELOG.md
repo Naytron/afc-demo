@@ -8,6 +8,8 @@ All notable changes to this project are documented here. The format is based on
 
 ### Added
 
+- Protected per-environment Standard store retirement after live Developer parity, healthy
+  startup, smoke and browser acceptance, with separate owner approval and a fresh drift check.
 - Resource-group cost and forecast alerts, workspace ingestion caps and a protected Next.js dev
   core phase for staged App Configuration migration. See [ADR-0003](docs/ADR/0003-azure-credit-envelope.md).
 - Protected Next.js production promotion of the exact dev-accepted images, including phased API

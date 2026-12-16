@@ -353,8 +353,9 @@ when the GitHub plan rejects reviewers. It creates:
 | `prod` | Required reviewers, protected branch | `:environment:prod` |
 | `infra-dev`, `infra-prod` | Required reviewers, protected branch | Matching `:environment:infra-dev` / `:environment:infra-prod` |
 | `preview-dev`, `preview-prod` | Required reviewers, reviewed PR/default-branch code | Matching `:environment:preview-dev` / `:environment:preview-prod` |
+| `retire-dev`, `retire-prod` | Personal repository owner only, protected branch | Matching `:environment:retire-dev` / `:environment:retire-prod` |
 
-Configure **each environment** with `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`,
+Configure **each non-retirement environment** with `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`,
 `AZURE_SUBSCRIPTION_ID`, `ACR_NAME`, `ACR_LOGIN_SERVER`, `ACR_RESOURCE_ID`, `RESOURCE_OWNER`,
 and `COST_CENTER`. Create matching federated credentials in Azure (GitHub issuer,
 `api://AzureADTokenExchange` audience). No cloud credentials belong in repository secrets.
@@ -424,8 +425,8 @@ reviewer gates or bypass the existing managed-identity, private-image and fresh-
    Seeding and operator scripts read the configured API endpoint, not a hardcoded store. Clear the
    override when stable. For rollback freeze writes, reconcile any new changes back to Standard,
    confirm its access, set `CONFIGURATION_MIGRATION=rollback` and repeat the approved core and
-   acceptance checks. Clear the override. Retire the old store and its access only with separate
-   owner approval after the rollback window; both stores are billable until then.
+   acceptance checks. Clear the override. Keep both stores and access intact until the
+   [protected retirement](#retire-standard-after-cutover) below; both stores are billable until then.
 5. **Check both core and web phases.** Incremental deployment does not delete omitted tests.
    Existing configuration test/alert pairs and the dev SSR pair are discovered and disabled;
    incomplete pairs require reconciliation. Verify no dev synthetic traffic prevents scale-to-zero.
@@ -433,6 +434,51 @@ reviewer gates or bypass the existing managed-identity, private-image and fresh-
    locations and pages on both failing. A successful page is not proof of configuration freshness.
    Verify app memory, cold starts, logs and disabled monitor state before closing the rollout.
    Review the [cost model and cap risks](ADR/0003-azure-credit-envelope.md) against actual spend.
+
+### Retire Standard after cutover
+
+Only after merge and rollout, **verify dev first**, then retire dev. Repeat independently after
+the production rollout. Never use a workstation login, work tenant, ordinary deployment or Bicep
+what-if to delete a store. Skip this workflow for new environments that never had Standard.
+
+**Owner setup** (one time, before dispatch):
+
+- Pin the project's personal tenant and subscription GUIDs in repository variables
+  `AFC_PERSONAL_TENANT_ID` and `AFC_PERSONAL_SUBSCRIPTION_ID`. In both `infra-<env>` and
+  `retire-<env>` set matching `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` and `ACR_LOGIN_SERVER`.
+  Clear `CONFIGURATION_MIGRATION` everywhere. Keep `NEXT_DEV_ENABLED=true` for dev;
+  production requires `NEXT_PROD_ENABLED=true` and `PROD_INFRA_ENABLED=true`.
+- Use the protected environments from `scripts/setup-github.ps1`. Federate a separate
+  `RETIREMENT_READER_CLIENT_ID` on `infra-<env>` and `RETIREMENT_CLIENT_ID` on `retire-<env>`.
+  Grant both identities resource read on just the two Container Apps and both configuration
+  stores, plus App Configuration Data Reader on both stores. Only the second identity needs
+  `Microsoft.AppConfiguration/configurationStores/delete`, scoped **only** to the old
+  `rg-afc-<env>/afc-appconfig-<env>` resource. No purge, key listing or data writes.
+  Use a separate identity per environment and no other federated subjects for the delete role.
+
+1. Finish the Next.js web rollout and record a successful `next-<env>` deployment. Keep operator
+   and configuration writes frozen, including during approval. Reconcile any seeding changes
+   privately. Dispatch **Verify cutover and retire Standard App Configuration** from `main`,
+   choosing only `dev` or `prod`. It shares that environment's deployment concurrency lock.
+2. Approve the `infra-<env>` read-only preview. It checks the latest successful deployment,
+   origins, digests, single latest-ready revisions and API binding to `afc-appconfig-<env>-v2`.
+   It compares both live stores across all labels, flags, reference values, content types,
+   tags and locks without resolving secrets. It requires healthy, non-degraded startup and
+   matching runtime environment, display name, test value and authentication state. It runs
+   `scripts/smoke-next.mjs` and `npm run test:next:deployed` against this deployment and
+   rechecks state. No restart or configuration export is performed. Only the proposed
+   Standard store name and a run-bound fingerprint are published.
+3. Review the summary and end the rollback window **only** by explicitly approving
+   `retire-<env>` as the repository owner. Rejection or cancellation preserves rollback;
+   cancel before running a rollback deployment. Never bypass protection. The job checks
+   the run's owner approval, personal scope, latest deployment, live health and parity again.
+   A changed main commit, store creation date, key ETag, configuration, endpoint or revision
+   invalidates the preview. On failure investigate and dispatch a fresh run; reruns are refused.
+4. With an exact match the job soft-deletes only that environment's Standard store with
+   retention enabled. Do not purge it. Confirm the result before releasing the write freeze
+   and removing temporary identity grants. After deletion, `rollback` requires owner-led
+   recovery and access verification first; never assume a failed delete response means the
+   store still exists. Do not reuse dev evidence for prod.
 
 ## 5. Ownership boundaries
 

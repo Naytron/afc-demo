@@ -135,7 +135,7 @@ subscription backstop and [review migration](docs/CI_CD.md#cost-controls-and-sto
 | Total, unrounded inputs | $174.91 | $37.32–48.71 |
 
 - ☐ Enable action groups and verify actual/forecast alerts for $10 dev and $45 prod budgets.
-- ☐ Stage Developer stores and verify cutover; retire old stores only after rollback review.
+- ☐ Stage Developer stores. After cutover [verify parity, startup, smoke and browser acceptance](docs/CI_CD.md#retire-standard-after-cutover) before owner-approved Standard retirement, first dev then prod.
 - ☐ Verify dev scale-to-zero, warm prod, one two-location SSR check and disabled legacy tests.
 
 ### Stage 3 — Accounts & auth

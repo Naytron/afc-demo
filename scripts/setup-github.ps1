@@ -85,6 +85,17 @@ foreach ($environment in @('prod', 'infra-dev', 'infra-prod', 'next-release')) {
 foreach ($environment in @('preview-dev', 'preview-prod')) {
     Invoke-GhJson -Method PUT -Path "repos/$Repo/environments/$environment" -Body @{ reviewers = $reviewers }
 }
+if ($ownerType -eq 'User') {
+    $ownerId = (& gh api "users/$Owner" --jq '.id')
+    if ($LASTEXITCODE -ne 0 -or -not $ownerId) { throw "Could not resolve repository owner." }
+    $retirement = @{
+        reviewers                = @(@{ type = 'User'; id = [int]$ownerId })
+        deployment_branch_policy = $prodBody.deployment_branch_policy
+    }
+    foreach ($environment in @('retire-dev', 'retire-prod')) {
+        Invoke-GhJson -Method PUT -Path "repos/$Repo/environments/$environment" -Body $retirement
+    }
+}
 
 # --- 3. branch protection on main -------------------------------------------------------
 Write-Host "`n[3/4] Branch protection: main" -ForegroundColor Yellow
