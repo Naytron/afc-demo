@@ -1,0 +1,97 @@
+name: Verify cutover and retire Standard App Configuration
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Environment already rolled out on Developer
+        type: choice
+        options: [dev, prod]
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+  deployments: read
+  id-token: write
+
+concurrency:
+  group: cd-${{ inputs.environment }}
+  cancel-in-progress: false
+
+env:
+  TARGET_ENV: ${{ inputs.environment }}
+  AFC_PERSONAL_TENANT_ID: ${{ vars.AFC_PERSONAL_TENANT_ID }}
+  AFC_PERSONAL_SUBSCRIPTION_ID: ${{ vars.AFC_PERSONAL_SUBSCRIPTION_ID }}
+  NEXT_DEV_ENABLED: ${{ vars.NEXT_DEV_ENABLED }}
+  NEXT_PROD_ENABLED: ${{ vars.NEXT_PROD_ENABLED }}
+  PROD_INFRA_ENABLED: ${{ vars.PROD_INFRA_ENABLED }}
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    environment: infra-${{ inputs.environment }}
+    env:
+      AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      ACR_LOGIN_SERVER: ${{ vars.ACR_LOGIN_SERVER }}
+      CONFIGURATION_MIGRATION: ${{ vars.CONFIGURATION_MIGRATION }}
+    outputs:
+      fingerprint: ${{ steps.preview.outputs.fingerprint }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@3235b876344d2a9aa001b8d1453c930bba69e610 # v3.9.1
+        with:
+          node-version: 24
+      - name: Require protected main, personal account and rollout gates
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/retire-configuration.mjs check-verify
+      - run: |
+          npm ci --ignore-scripts
+          npx playwright install --with-deps chromium
+      - uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5 # v2
+        with:
+          client-id: ${{ vars.RETIREMENT_READER_CLIENT_ID }}
+          tenant-id: ${{ env.AFC_PERSONAL_TENANT_ID }}
+          subscription-id: ${{ env.AFC_PERSONAL_SUBSCRIPTION_ID }}
+      - name: Verify live parity, startup, smoke and browser acceptance
+        id: preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/retire-configuration.mjs verify
+
+  retire:
+    needs: verify
+    if: github.ref == 'refs/heads/main' && github.run_attempt == '1' && needs.verify.result == 'success' && needs.verify.outputs.fingerprint != ''
+    runs-on: ubuntu-latest
+    environment: retire-${{ inputs.environment }}
+    env:
+      AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      ACR_LOGIN_SERVER: ${{ vars.ACR_LOGIN_SERVER }}
+      CONFIGURATION_MIGRATION: ${{ vars.CONFIGURATION_MIGRATION }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@3235b876344d2a9aa001b8d1453c930bba69e610 # v3.9.1
+        with:
+          node-version: 24
+      - name: Require explicit repository owner approval of this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/retire-configuration.mjs check-retire
+      - uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5 # v2
+        with:
+          client-id: ${{ vars.RETIREMENT_CLIENT_ID }}
+          tenant-id: ${{ env.AFC_PERSONAL_TENANT_ID }}
+          subscription-id: ${{ env.AFC_PERSONAL_SUBSCRIPTION_ID }}
+      - name: Recheck the approved state and soft-delete only the old Standard store
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPROVED_FINGERPRINT: ${{ needs.verify.outputs.fingerprint }}
+        run: node scripts/retire-configuration.mjs retire

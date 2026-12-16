@@ -100,6 +100,8 @@ No tests activate Entra, call the real provider, create Azure resources or purch
 | `prod` | `afc-prod` | Protected; required reviewers |
 | Shared | `afc-platform` | ACR, central monitoring, runner infra, pooled non‑prod AI |
 
+These are logical boundaries under a single demo credit. See the
+[required cost controls and cutover](docs/CI_CD.md#cost-controls-and-store-migration).
 Region: **East US 2** (single region to start). See
 [ARCHITECTURE.md](./ARCHITECTURE.md#4-subscription--environment-topology-3subscription-model).
 
@@ -251,20 +253,22 @@ anonymous reads do not depend on sign-in. To enable the real provider:
 
 Real activation still requires a valid key and subscription-covered season; no live provider call
 is part of local tests. This wiring covers Premier League fixtures/standings only, not cup coverage,
-lineup ingestion, player statistics, Event Hubs or notification delivery.
+lineup ingestion, player statistics, change-feed processing or notification delivery.
 
 ### Later stages
 
-- Stage 4: **Event Hubs** + switch provider secret to **API-Football**.
-- Stage 5–7: **Foundry** deployment, **AI Search** service, model access.
-- Stage 8: **API Management** + admin portal + Key Vault hardening.
+- Stage 4: scheduled Container Apps Job + Cosmos change feed + **API-Football**.
+- Stage 5–7: **Foundry** model access and Cosmos retrieval, subject to budget.
+- Stage 8: Core API policies + admin portal + Key Vault hardening.
 
 ---
 
 ## 5. Feature flags
 
-Flags live in **Azure App Configuration** (`afc-appconfig-<env>`) and are changed **without a
-redeploy**. Local development falls back to JSON flags so the app runs offline. See
+Flags live in **Azure App Configuration** (`afc-appconfig-<env>-v2` after cutover). Flag and
+sentinel checks are request-driven, at most once per five minutes each in steady state.
+Startup-bound provider and authentication changes still require restart. Local development
+falls back to JSON flags so the app runs offline. See
 [ARCHITECTURE.md](./ARCHITECTURE.md#6-featureflag-strategy).
 
 ---
@@ -274,12 +278,14 @@ redeploy**. Local development falls back to JSON flags so the app runs offline. 
 - **Cold-start dashboard failure** → public JSON GETs retry only transient transport failures,
   timeouts and HTTP 408/502/503/504 (three attempts, 15 seconds each, one- and two-second backoffs).
   Persistent failure ends in a visible retry action; account writes are not automatically repeated.
-  Bicep keeps one API replica warm in dev and prod and separates startup/readiness/liveness probes.
-  These settings take effect only after approved deployment; keeping dev warm has an ongoing cost.
+  Bicep keeps one API and one Next.js replica warm in prod only. Dev can cold-start both;
+  startup/readiness/liveness probes remain separate.
   Release readiness allows 60 checks at five-second intervals (plus Azure API request time), so the
   three-minute startup allowance does not consume the entire rollout wait budget.
-  App Configuration is still required during API startup: a configuration outage must fail closed,
-  not silently enable defaults or authentication.
+  Running replicas retain cached values on refresh failure. A transient App Configuration startup
+  outage allows labeled demo reads only: `/health` returns HTTP 200 with `status: degraded`, and
+  release smoke fails. Restore the store, restart via protected deployment and verify `status: ok`
+  and `/api/configuration`. Access denial, invalid settings and secret errors remain fatal.
 - **Delivery blocked by a missing environment/permission** → configure the new protected
   `infra-dev`, `infra-prod`, `preview-dev` and `preview-prod` environments and their OIDC identities
   using [the delivery setup guide](./docs/CI_CD.md#4-environment-and-identity-setup). No unsafe

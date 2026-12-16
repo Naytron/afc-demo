@@ -10,6 +10,7 @@ import { parse } from "yaml";
 import { analyzeWhatIf, publicConfiguration, requireReviewers, validateNextDevAcceptance, validateNextRun, validateRun, verifyBundle, verifyNextAccepted, verifyNextRelease } from "../../scripts/delivery.mjs";
 import { updateVersion, versionBadge } from "../../scripts/update-version.mjs";
 import { recordNextDeployment } from "../../scripts/record-next-deployment.mjs";
+import { retirement } from "../../scripts/retire-configuration.mjs";
 
 const sha = "a".repeat(40);
 const { version: appVersion } = JSON.parse(readFileSync(new URL("../../src/afc-web-next/package.json", import.meta.url)));
@@ -226,6 +227,34 @@ test("what-if ignores unrelated resources even when their type is declared", () 
   assert.equal(analyzeWhatIf(result, nested).changed, false);
 });
 
+test("availability guards require explicit inputs and exact coverage including both budgets", () => {
+  const id = "/subscriptions/test/resourceGroups/dev/providers/";
+  const budget = { type: "Microsoft.Consumption/budgets" };
+  const core = "[parameters('manageLegacyAvailability')]";
+  const web = "[or(equals(parameters('environment'), 'prod'), parameters('manageLegacyAvailability'))]";
+  const resources = condition => [budget, budget, { type: "Microsoft.Insights/webtests", condition },
+    { type: "Microsoft.Insights/metricAlerts", condition }];
+  const changes = resources(web).map(({ type }, i) => ({ resourceId: `${id}${type}/${i}`, changeType: "NoChange" }));
+  const budgets = changes.slice(0, 2);
+  const analyze = (condition, values, rows) => analyzeWhatIf({ status: "Succeeded", changes: rows },
+    { resources: resources(condition) }, values);
+  for (const environment of ["dev", "prod"]) {
+    for (const legacy of [true, false]) {
+      const values = { environment: { value: environment }, manageLegacyAvailability: { value: legacy } };
+      for (const condition of [core, web]) {
+        const monitors = legacy || (environment === "prod" && condition === web);
+        const expected = monitors ? changes : budgets;
+        assert.equal(analyze(condition, { parameters: values }, expected).changed, false);
+        assert.throws(() => analyze(condition, values, monitors ? budgets : changes));
+        assert.throws(() => analyze(condition, values, expected.slice(1)), /does not cover/);
+      }
+      assert.throws(() => analyze("[not(parameters('manageLegacyAvailability'))]", values, budgets));
+    }
+  }
+  assert.throws(() => analyze(core, {}, budgets), /missing preview parameters/);
+  assert.throws(() => analyze(web, { environment: { value: "dev" }, manageLegacyAvailability: { value: "false" } }, budgets));
+});
+
 test("approval signatures ignore ordering but detect changed properties", () => {
   const change = { resourceId, changeType: "Modify", delta: [{ path: "properties.sku", after: "Free", before: "Standard" }] };
   const analyze = changes => analyzeWhatIf({ status: "Succeeded", changes }, template);
@@ -370,7 +399,7 @@ test("production promotion fails before provenance or credentials when productio
 });
 
 test("all new delivery workflow actions are SHA pinned and credential permissions stay out of validation", () => {
-  for (const name of ["ci", "validation", "cd-dev", "cd-prod", "deploy", "infrastructure-preview", "next-release", "next-deploy", "next-prod"]) {
+  for (const name of ["ci", "validation", "cd-dev", "cd-prod", "deploy", "infrastructure-preview", "next-release", "next-deploy", "next-prod", "retire-configuration"]) {
     const value = workflow(name);
     for (const job of Object.values(value.jobs)) {
       for (const step of job.steps ?? []) {
@@ -424,6 +453,9 @@ test("Next.js production promotes only the exact accepted images through reviewe
 
 test("Next.js dev rollout cannot skip source, approval, fresh preview or deployed acceptance gates", () => {
   const next = workflow("next-deploy");
+  assert.ok(next.on.workflow_dispatch.inputs.phase.options.includes("core"));
+  assert.match(commands(next.jobs.preview), /preview-infrastructure.sh dev/);
+  assert.match(commands(next.jobs.infrastructure), /apply-infrastructure.sh dev/);
   assert.equal(next.concurrency.group, workflow("cd-dev").concurrency.group);
   assert.equal(workflow("cd-dev").jobs.build.if, "vars.NEXT_DEV_ENABLED != 'true'");
   assert.match(commands(next.jobs.provenance), /NEXT_DEV_ENABLED.*!= true/);
@@ -478,5 +510,169 @@ test("repository setup never falls back to unprotected delivery environments", (
   assert.match(setup, /if \(\$ProdReviewers.Count -eq 0\).*?throw/s);
   assert.match(setup, /'prod', 'infra-dev', 'infra-prod'/);
   assert.match(setup, /'preview-dev', 'preview-prod'/);
+  assert.match(setup, /'retire-dev', 'retire-prod'/);
   assert.doesNotMatch(setup, /Creating a bare|prod.*-Body @\{\}/);
+});
+
+test("retirement requires the same dispatch's protected preview, then separate owner approval", () => {
+  const flow = workflow("retire-configuration");
+  assert.deepEqual(Object.keys(flow.on), ["workflow_dispatch"]);
+  assert.deepEqual(Object.keys(flow.on.workflow_dispatch.inputs), ["environment"]);
+  assert.equal(flow.concurrency.group, "cd-${{ inputs.environment }}");
+  const { verify, retire } = flow.jobs;
+  assert.equal(verify.environment, "infra-${{ inputs.environment }}");
+  assert.equal(retire.environment, "retire-${{ inputs.environment }}");
+  assert.equal(retire.needs, "verify");
+  assert.match(retire.if, /needs.verify.result == 'success'/);
+  assert.equal(retire.steps.at(-1).env.APPROVED_FINGERPRINT, "${{ needs.verify.outputs.fingerprint }}");
+  for (const job of [verify, retire]) {
+    assert.match(job.if, /refs\/heads\/main.*run_attempt == '1'/);
+    const login = job.steps.findIndex(step => step.uses?.startsWith("azure/login@"));
+    const guard = job.steps.findIndex(step => step.run?.includes("retire-configuration.mjs check-"));
+    assert.ok(guard >= 0 && guard < login);
+    assert.equal(job.steps[login].with["client-id"], job === verify
+      ? "${{ vars.RETIREMENT_READER_CLIENT_ID }}" : "${{ vars.RETIREMENT_CLIENT_ID }}");
+  }
+});
+
+function retirementFixture(target = "dev") {
+  const repo = "Naytron/afc-demo";
+  const tenant = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+  const sub = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+  const env = {
+    TARGET_ENV: target, GITHUB_ACTIONS: "true", GITHUB_EVENT_NAME: "workflow_dispatch",
+    GITHUB_REPOSITORY: repo, GITHUB_REPOSITORY_OWNER_ID: "42", GITHUB_REF: "refs/heads/main",
+    GITHUB_WORKFLOW_REF: `${repo}/.github/workflows/retire-configuration.yml@refs/heads/main`,
+    GITHUB_RUN_ATTEMPT: "1", GITHUB_RUN_ID: "22", GITHUB_SHA: sha,
+    AFC_PERSONAL_SUBSCRIPTION_ID: sub, AZURE_SUBSCRIPTION_ID: sub,
+    AFC_PERSONAL_TENANT_ID: tenant, AZURE_TENANT_ID: tenant, ACR_LOGIN_SERVER: "registry.azurecr.io",
+    NEXT_DEV_ENABLED: "true", NEXT_PROD_ENABLED: "true", PROD_INFRA_ENABLED: "true", CONFIGURATION_MIGRATION: "",
+  };
+  const release = {
+    version: 2, frontend: "nextjs", appVersion, commit: sha, apiImage: image, runId: "123",
+    webImage: `registry.azurecr.io/afc-web-next@sha256:${"c".repeat(64)}`,
+    api: `https://api-${target}.azurecontainerapps.io`, site: `https://web-${target}.azurecontainerapps.io`,
+    acceptanceRun: `https://github.com/${repo}/actions/runs/12`,
+  };
+  const legacy = `afc-appconfig-${target}`;
+  const rows = Object.entries({
+    "Application:Environment": target, "Application:Sentinel": "1", "Application:DisplayName": "AFC",
+    "Application:TestValue": "ready", "Authentication:Enabled": "false", ".appconfig.featureflag/search": "private",
+  }).map(([key, value], i) => ({ key, value, label: i === 5 ? "Preview" : null, tags: {}, locked: false,
+    content_type: null, etag: `old-${i}` }));
+  const state = {
+    env, calls: [], rows, current: rows.map((row, i) => ({ ...row, etag: `new-${i}` })).reverse(),
+    approved: { user: { id: 42 }, state: "approved", environments: [{ name: `retire-${target}`, id: 4 }] },
+    protected: true, status: "ok", sku: "Developer", created: "2026-01-01T00:00:00Z",
+    endpoint: `https://${legacy}-v2.azconfig.io`, revision: "rev", ready: "rev", account: tenant,
+    testValue: "ready", rollout: "success",
+  };
+  function execute(command, args, options) {
+    state.calls.push([command, ...args]);
+    if (command === "gh") {
+      const path = args[1].slice(`repos/${repo}/`.length);
+      if (path.startsWith("environments/")) return JSON.stringify({ id: 4,
+        deployment_branch_policy: { protected_branches: true },
+        protection_rules: state.protected ? [{ type: "required_reviewers", reviewers: [{}] }] : [] });
+      if (path === "commits/main") return JSON.stringify({ sha });
+      if (path === "actions/runs/22/approvals") return JSON.stringify([state.approved]);
+      if (path === `deployments?environment=next-${target}&per_page=1`) return JSON.stringify([
+        { environment: `next-${target}`, id: 3, sha, payload: release }]);
+      if (path === "deployments/3/statuses?per_page=1") return JSON.stringify([{ state: state.rollout }]);
+      if (path === "actions/runs/123") return JSON.stringify({ ...run, event: "workflow_dispatch",
+        id: 123, path: ".github/workflows/next-release.yml" });
+      if (path === "actions/runs/12") return JSON.stringify({ ...run, event: "workflow_dispatch",
+        path: `.github/workflows/next-${target === "dev" ? "deploy" : "prod"}.yml` });
+    }
+    if (command === "az") {
+      assert.equal(args[args.indexOf("--subscription") + 1], sub);
+      const name = args[args.indexOf("--name") + 1];
+      if (args[0] === "account") return JSON.stringify({ id: sub, tenantId: state.account });
+      if (args[0] === "containerapp") {
+        const api = name === `afc-api-${target}`;
+        return JSON.stringify({ properties: {
+          latestRevisionName: state.revision, latestReadyRevisionName: state.ready, provisioningState: "Succeeded",
+          configuration: { activeRevisionsMode: "Single", ingress: { fqdn: new URL(api ? release.api : release.site).host } },
+          template: { containers: [{ image: api ? image : release.webImage, env: [api ?
+            { name: "AppConfiguration__Endpoint", value: state.endpoint } : { name: "API_BASE_URL", value: release.api }] }] },
+        } });
+      }
+      if (args[1] === "show") return JSON.stringify({
+        id: `/subscriptions/${sub}/resourceGroups/rg-afc-${target}/providers/Microsoft.AppConfiguration/configurationStores/${name}`,
+        endpoint: `https://${name}.azconfig.io`, sku: { name: name === legacy ? "Standard" : state.sku },
+        creationDate: state.created, provisioningState: "Succeeded", softDeleteRetentionInDays: 7,
+      });
+      if (args[1] === "kv") {
+        assert.ok(args.includes("--all") && args.includes("*") && args.includes("login"));
+        assert.ok(!args.includes("--resolve-keyvault"));
+        return JSON.stringify(args.includes(`https://${legacy}.azconfig.io`) ? state.rows : state.current);
+      }
+      if (args[1] === "delete") return "";
+    }
+    if (command === "node") assert.deepEqual(args, ["scripts/smoke-next.mjs", release.site, release.api, sha]);
+    else if (command === "npm") {
+      assert.deepEqual(args, ["run", "test:next:deployed"]);
+      assert.deepEqual(options, { BASE_URL: release.site, API_URL: release.api, EXPECTED_COMMIT: sha });
+    } else assert.fail("Unexpected command");
+    if (state.fail === command) throw new Error("acceptance failed");
+    if (command === "npm" && state.drift) state.current[0].etag = "changed";
+  }
+  state.invoke = phase => retirement(phase, env, execute, async url => Response.json(url.endsWith("/health")
+    ? { status: state.status } : { environment: target, displayName: "AFC", testValue: state.testValue,
+      authentication: { enabled: false } }));
+  state.mutations = () => state.calls.filter(call => call.includes("delete") || call.includes("purge"));
+  return state;
+}
+
+test("both environments verify independently before soft-deleting only their own Standard store", async () => {
+  for (const target of ["dev", "prod"]) {
+    const fixture = retirementFixture(target);
+    fixture.env.APPROVED_FINGERPRINT = await fixture.invoke("verify");
+    assert.deepEqual(fixture.mutations(), []);
+    assert.deepEqual(fixture.calls.filter(([cmd]) => ["node", "npm"].includes(cmd)).map(([cmd]) => cmd), ["node", "npm"]);
+    await fixture.invoke("retire");
+    assert.deepEqual(fixture.mutations(), [["az", "appconfig", "delete", "--subscription", fixture.env.AZURE_SUBSCRIPTION_ID,
+      "--resource-group", `rg-afc-${target}`, "--name", `afc-appconfig-${target}`, "--yes", "--output", "none"]]);
+  }
+});
+
+test("parity, startup or acceptance failure withholds verification without disclosing values", async () => {
+  for (const patch of [{ status: "degraded" }, { testValue: "stale" }, { ready: "older" }, { rollout: "failure" },
+    { current: [] }, { fail: "node" }, { fail: "npm" }, { drift: true }, { protected: false }]) {
+    const f = Object.assign(retirementFixture(), patch);
+    await assert.rejects(f.invoke("verify"));
+    assert.deepEqual(f.mutations(), []);
+  }
+  for (const change of [{ label: "preview" }, { tags: { a: "1" } }, { locked: true }, { value: "PRIVATE" },
+    { content_type: "application/vnd.microsoft.appconfig.keyvaultref+json" }]) {
+    const f = retirementFixture();
+    Object.assign(f.current[0], change);
+    await assert.rejects(f.invoke("verify"), /^Error: Configuration parity failed\.$/);
+  }
+});
+
+test("wrong owner, rollback, scope changes and stale or replayed evidence cannot delete", async () => {
+  const verified = await retirementFixture().invoke("verify");
+  for (const patch of [{ account: "work" }, { endpoint: "https://afc-appconfig-dev.azconfig.io" },
+    { sku: "Standard" }, { created: "2026-03-01" }, { revision: "new", ready: "new" }, { protected: false },
+    { status: "degraded" }, { approved: { state: "approved", user: { id: 43 }, environments: [{ name: "retire-dev", id: 4 }] } },
+    { approved: { state: "approved", user: { id: 42 }, environments: [{ name: "retire-prod", id: 4 }] } }]) {
+    const f = Object.assign(retirementFixture(), patch);
+    f.env.APPROVED_FINGERPRINT = verified;
+    await assert.rejects(f.invoke("retire"));
+    assert.deepEqual(f.mutations(), []);
+  }
+  for (const patch of [{ GITHUB_RUN_ATTEMPT: "2" }, { GITHUB_RUN_ID: "23" }, { GITHUB_REF: "refs/heads/other" },
+    { CONFIGURATION_MIGRATION: "rollback" }, { APPROVED_FINGERPRINT: "" }, { AZURE_TENANT_ID: "other" }]) {
+    const f = retirementFixture();
+    Object.assign(f.env, { APPROVED_FINGERPRINT: verified }, patch);
+    await assert.rejects(f.invoke("retire"));
+    assert.deepEqual(f.mutations(), []);
+  }
+  for (const f of [retirementFixture("prod"), retirementFixture()]) {
+    f.env.APPROVED_FINGERPRINT = verified;
+    if (f.env.TARGET_ENV === "dev") f.current[0].etag = "changed";
+    await assert.rejects(f.invoke("retire"), /preview changed/);
+    assert.deepEqual(f.mutations(), []);
+  }
 });

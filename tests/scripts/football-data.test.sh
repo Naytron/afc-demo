@@ -13,6 +13,7 @@ cat > "$temp_dir/az" <<'MOCK'
 set -euo pipefail
 echo "$*" >> "$TEST_CALLS"
 case "$*" in
+  "containerapp show "*"AppConfiguration__Endpoint"*) echo "https://afc-appconfig-dev-v2.azconfig.io" ;;
   "keyvault list "*) echo "${TEST_VAULT-afc-kv-dev}" ;;
   "keyvault secret show "*) echo 'private-test-key' ;;
   "appconfig kv set-keyvault "*) ;;
@@ -42,6 +43,7 @@ chmod +x "$temp_dir/az" "$temp_dir/curl"
 export PATH="$temp_dir:$PATH"
 
 bash "$root/scripts/configure-football-data.sh" dev 2026 "$secret"
+grep -q -- 'kv set --name afc-appconfig-dev-v2 ' "$TEST_CALLS"
 grep -q -- 'set-keyvault .*--key FootballData:ApiKey --secret-identifier https://' "$TEST_CALLS"
 grep -q -- '--key FootballData:Provider --value ApiFootball' "$TEST_CALLS"
 tail -n 1 "$TEST_CALLS" | grep -q -- '--key FootballData:Provider --value ApiFootball'

@@ -7,7 +7,7 @@ expected_commit="${3:-}"
 expected_checksum="${4:-}"
 
 curl --fail --silent --show-error --connect-timeout 10 --max-time 30 --retry 5 --retry-all-errors --retry-delay 5 "${api_url%/}/health" |
-  grep --quiet '"status":"ok"'
+  jq -e '.status == "ok"' > /dev/null
 curl --fail --silent --show-error --connect-timeout 10 --max-time 30 --retry 5 --retry-all-errors --retry-delay 5 "${api_url%/}/api/configuration" |
   jq -e '(.displayName | type == "string" and length > 0) and (.authentication.enabled | type == "boolean")' > /dev/null
 curl --fail --silent --show-error --connect-timeout 10 --max-time 30 --retry 5 --retry-all-errors --retry-delay 5 "${site_url%/}/" |

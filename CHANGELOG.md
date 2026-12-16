@@ -8,11 +8,23 @@ All notable changes to this project are documented here. The format is based on
 
 ### Added
 
+- Protected per-environment Standard store retirement after live Developer parity, healthy
+  startup, smoke and browser acceptance, with separate owner approval and a fresh drift check.
+- Resource-group cost and forecast alerts, workspace ingestion caps and a protected Next.js dev
+  core phase for staged App Configuration migration. See [ADR-0003](docs/ADR/0003-azure-credit-envelope.md).
 - Protected Next.js production promotion of the exact dev-accepted images, including phased API
   identity bootstrap, reviewed infrastructure previews, deployed acceptance and deployment history.
 
+### Changed
+
+- Right-size both Container Apps, allow dev scale-to-zero and retain one two-location production
+  SSR check. Developer configuration refreshes every five minutes; transient startup outages
+  permit labeled demo reads only and block release acceptance. Operator cutover is required.
+
 ### Fixed
 
+- Infrastructure previews now read the named API's identity, deployed image and configuration
+  endpoint directly and flag disabled subscriptions before checking identity.
 - Infrastructure preview classification now ignores unrelated `Ignore` results even when they share
   a declared resource type, while still requiring every declared resource to be covered.
 - Published-WASM browser tests wait for intercepted requests before teardown and verify loaded

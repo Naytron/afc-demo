@@ -68,8 +68,8 @@ Do the owner Entra setup and full Next.js session integration later.
 See the [engineering-first sequence](./DELIVERY_PLAN.md#public-first-migration-execution-order).
 See [secure API-Football activation](./SETUP.md#secure-api-football-activation-independent-of-entra).
 See [version history and guarded dev rollout](./docs/CI_CD.md#first-nextjs-dev-rollout-and-version-history).
-Warm replicas and Standard availability tests add Azure costs. Monitoring notifications require an
-action group; without one, alerts are visible in Azure but no email or paging is configured.
+The [credit plan](docs/ADR/0003-azure-credit-envelope.md) targets $35–60/month. Only prod stays
+warm and runs a Standard SSR check. Core previews require an enabled alert action group.
 
 ### Fan experience and demo data
 
@@ -178,7 +178,7 @@ still need an end-to-end check before enabling real data in dev.
 | Accounts & social login | Disabled until configured | 3 | Entra External ID OIDC (Google/Apple federation); X requires a separately supported provider |
 | Player ratings | Flagged OFF | 5 | AI‑estimated ratings post‑match + user ratings stored in Cosmos DB |
 | Transfer news | Flagged OFF | 6 | Daily AI agent aggregates Arsenal transfer rumours/news |
-| Search | Flagged OFF | 7 | AI Search across fixtures, results, ratings, and stats |
+| Search | Flagged OFF | 7 | Cosmos retrieval across fixtures, results, ratings, and stats |
 | Premium account tier | Flagged OFF | Future | Unlocks additional features (post‑MVP) |
 
 Feature flags control staged rollout; a flag being ON does not mean its backing integration or
@@ -193,20 +193,20 @@ delivery service is operational.
   prepared for **Azure Container Apps**, not deployed. See [ADR-0002](./docs/ADR/0002-public-nextjs-frontend.md).
 - **Blazor WebAssembly PWA** on **Azure Static Web Apps** remains the live/rollback lane;
   native iOS stays deferred — see [ROADMAP.md](./ROADMAP.md)
-- **Azure Container Apps** for the Core API; **Azure Functions** planned for ingestion and scheduled AI jobs
+- **Azure Container Apps** for the Core API and planned scheduled ingestion job; **Azure Functions** for planned AI jobs
 
 **Data & integration**
 
 - **Azure Cosmos DB** (user profiles, ratings, aggregated content)
-- **Azure Event Hubs** (planned Stage 4 fixture/lineup event stream)
-- **Azure API Management** (API gateway, governance, rate limiting) — introduced Stage 8
+- **Cosmos change feed** for planned Stage 4 fixture/lineup fan-out
+- **Core API policies** for Stage 8 governance and rate limiting
 - 3rd‑party football data via an `IFootballDataProvider` abstraction (**football-data.org** →
   **API-Football**, see the [ADR](./docs/ADR/0001-football-data-provider.md))
 
 **AI — planned for Stages 5–7**
 
 - **Microsoft Foundry** (model hosting/inference) + **Semantic Kernel** (agents, skills/functions)
-- **Azure AI Search** (retrieval)
+- **Cosmos DB** retrieval, evaluating built-in vector search
 
 **Platform & delivery**
 

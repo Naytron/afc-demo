@@ -20,7 +20,7 @@ display streams independently. Default indexing is off; real source metadata and
 production opt-in are required for indexable football pages.
 
 Azure preparation adds a standalone non-root Node Container App to the existing environment with
-server runtime origins, local-only readiness, warm capacity and a content-checking availability test.
+server runtime origins, local-only readiness and production-only warm capacity and SSR monitoring.
 The dedicated identity has registry AcrPull only. The API retains App Configuration, Key Vault and
 Cosmos ownership. Structured failure/retry logs include W3C trace context sent to the API;
 Container Apps stdout uses the environment's Log Analytics integration. Full frontend APM is not
@@ -77,13 +77,9 @@ flowchart LR
         swa["Next.js Container App\n(legacy SWA retained during migration)"]
     end
 
-    subgraph gw["Gateway"]
-        apim["Azure API Management\n(afc-apim)"]
-    end
-
     subgraph compute["Compute"]
         coreapi["Core API\n(Container App: afc-api)"]
-        ingest["Ingestion Functions\n(afc-fn-ingest, timer)"]
+        ingest["Scheduled Container Apps Job"]
         ratingsfn["Ratings Job\n(afc-fn-ratings)"]
         transferfn["Transfer-News Agent\n(afc-fn-transfer, daily)"]
         adminportal["Admin Portal\n(Container App: afc-admin)"]
@@ -91,8 +87,6 @@ flowchart LR
 
     subgraph data["Data & messaging"]
         cosmos["Cosmos DB\n(afc-cosmos)"]
-        events["Event Hubs\n(afc-events)"]
-        search["Azure AI Search\n(afc-search)"]
         appcfg["App Configuration\n(afc-appconfig) + Feature Flags"]
         kv["Key Vault\n(afc-kv)"]
     end
@@ -109,21 +103,19 @@ flowchart LR
 
     ext["Football data provider\n(IFootballDataProvider)"]:::ext
 
-    swa --> apim --> coreapi
-    adminportal --> apim
+    swa --> coreapi
+    adminportal --> coreapi
     swa --> b2c
     coreapi --> cosmos
     coreapi --> appcfg
     coreapi --> kv
-    coreapi --> search
-    coreapi --> ext
     ingest --> ext
-    ingest --> events --> coreapi
+    ingest --> cosmos
+    cosmos -->|change feed| ratingsfn
     ratingsfn --> sk --> foundry
     ratingsfn --> cosmos
     transferfn --> sk
     transferfn --> cosmos
-    search --> cosmos
     coreapi --> appi
     ingest --> appi
 
@@ -132,17 +124,16 @@ flowchart LR
 
 **Design intent**
 
-- **APIM** fronts all callable APIs (Stage 8) for governance, throttling, product keys, and a stable
-  contract for web + admin + future native iOS.
-- **Core API** runs as a **Container App** (at least one warm replica per environment, revisions
-  for blue/green). Startup probes allow up to three minutes; readiness gates traffic only after
+- **Core API** owns client contracts and planned Stage 8 governance and throttling. Both Container
+  Apps scale from zero in dev and one warm replica in prod, at 0.25 vCPU and 0.5 GiB per replica.
+  Startup probes allow up to three minutes; readiness gates traffic only after
   application startup completes. All three probes use the existing `/health` endpoint, which
-  indicates process readiness, not a guarantee of upstream provider availability. Configuration availability is
-  checked externally from three regions with an Azure Monitor alert.
-- **Event‑driven ingestion**: timer Functions poll the provider, publish fixture/lineup events to
-  **Event Hubs**; the API projects them into Cosmos and triggers notifications.
+  indicates process readiness, not upstream availability. Release checks reject degraded status.
+  One prod SSR test checks home API content from two locations; dev uses deployment acceptance.
+- **Planned ingestion**: a scheduled Container Apps Job writes directly to Cosmos. Its change feed
+  supports optional fan-out without a separate event broker.
 - **AI features** are isolated Functions using **Semantic Kernel** over **Foundry** models, writing
-  results to **Cosmos** and indexing into **AI Search**.
+  results to **Cosmos**, with built-in vector retrieval evaluated later.
 - **Config & secrets** are externalized to **App Configuration** (flags) and **Key Vault** (secrets),
   accessed via **managed identity**.
 - Public frontend JSON reads retry transient transport/timeouts and HTTP 408/502/503/504 at most
@@ -207,11 +198,11 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-    ingest4["Ingestion Function (timer)"] --> apif["API-Football (paid)"]
-    ingest4 --> events4["Event Hubs"]
-    events4 --> api4["Core API"]
-    api4 --> cosmos4["Cosmos DB"]
-    api4 --> push4["Push channel (opt-in users)"]
+    ingest4["Scheduled Container Apps Job"] --> apif["API-Football (paid)"]
+    ingest4 --> cosmos4
+    cosmos4 -->|change feed| notify4["Notification consumer"]
+    api4["Core API"] --> cosmos4["Cosmos DB"]
+    notify4 --> push4["Push channel (opt-in users)"]
 ```
 
 ### Stage 5–7 — AI features
@@ -227,8 +218,7 @@ flowchart LR
       transfer --> cosmos6["Cosmos (news)"]
     end
     subgraph s7["Stage 7 · Search"]
-      search7["Azure AI Search"] --> cosmos7["Cosmos (indexed)"]
-      api7["Core API"] --> search7
+      api7["Core API"] --> cosmos7["Cosmos queries / vector index"]
     end
 ```
 
@@ -236,21 +226,33 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-    web8["Web / Admin / (future iOS)"] --> apim8["API Management"]
-    apim8 --> api8["Core API"]
-    admin8["Admin Portal (Container App)"] --> apim8
-    apim8 --> kv8["Key Vault"]
+    web8["Web / future iOS"] --> api8["Core API + policy enforcement"]
+    admin8["Admin Portal (Container App)"] --> api8
+    api8 --> kv8["Key Vault"]
 ```
 
 ---
 
 ## 4. Subscription & environment topology (3‑subscription model)
 
+The diagram is an isolation option, not a requirement for this demo. Under one $150 credit,
+retain separate resource groups and identities with a shared $60 owner budget. See
+[ADR-0003](docs/ADR/0003-azure-credit-envelope.md) for usage assumptions and migration risks.
+
+| Monthly estimate, both environments | Before | After |
+| --- | ---: | ---: |
+| App Configuration | $73.00 | $7.30 |
+| Standard tests | $52.56 | $8.76 |
+| Container Apps before grants | $43.76 | $15.67 |
+| Registry, Cosmos, Key Vault and SWA | $5.60 | $5.60 |
+| Logs | $0 at low volume | $0–11.39 |
+| Total from unrounded prices | $174.91 | $37.32–48.71 |
+
 ```mermaid
 flowchart TB
     subgraph platformSub["Subscription: afc-platform"]
         acr["Container Registry\n(afc-acr)"]
-        sharedsearch["Shared AI Search / Foundry\n(non-prod pooling)"]
+        sharedai["Foundry (future, budget gated)"]
         ghrunners["Self-hosted runner infra\n(runner group: afc-runners)"]
         obsplat["Central Log Analytics"]
         dns["DNS / Front Door (future)"]
@@ -327,14 +329,14 @@ checks report drift but never automatically remediate it.
 
 | Pillar | How the design addresses it |
 | --- | --- |
-| **Reliability** | Container Apps revisions + health probes; event‑driven ingestion decoupled via Event Hubs; Cosmos DB SLA + retry policies; staged rollout keeps a known‑good baseline; provider abstraction avoids single 3rd‑party lock. |
-| **Security** | Entra External ID for customer identity; managed identities everywhere (no keys in code); Key Vault for secrets; APIM for gateway policy, throttling, and product keys; least‑privilege RBAC per subscription; see [SECURITY.md](./SECURITY.md). |
-| **Cost Optimization** | Scale‑to‑zero Container Apps + Functions consumption; free/low SKUs in `afc-dev`; pooled non‑prod AI capacity in `afc-platform`; feature flags avoid shipping idle compute; free football data tier until paid data is required. |
+| **Reliability** | Warm prod replicas, separate probes, SSR alert, release checks and controlled demo reads during transient configuration outages; scheduled ingestion and optional change feed. |
+| **Security** | Entra External ID, managed identities, Key Vault, scoped RBAC and Core API policies; see [SECURITY.md](./SECURITY.md). |
+| **Cost Optimization** | Target $35–60/month: dev scale-to-zero, Developer stores, serverless Cosmos, capped logs and 50/80/100% alerts on $10 dev / $45 prod plus the $60 owner backstop. |
 | **Operational Excellence** | Everything as code (Bicep + Mermaid + workflows); per‑stage checklists; App Insights/Log Analytics; agentic GitHub for routine PRs; changelog + ADRs. |
-| **Performance Efficiency** | CDN‑delivered static PWA; async ingestion; AI Search for fast retrieval; Cosmos partitioning by competition/season; Foundry model selection per workload. |
+| **Performance Efficiency** | Async ingestion; partition-aware Cosmos reads and measured vector retrieval; Foundry model selection per workload. |
 
 > The AI workloads additionally follow the **WAF for AI** guidance: model/version pinning, prompt &
-> output logging (privacy‑filtered), grounding via AI Search, and human‑in‑the‑loop for user‑facing
+> output logging (privacy‑filtered), grounding via Cosmos retrieval, and human‑in‑the‑loop for user‑facing
 > ratings/news.
 
 ---
@@ -383,12 +385,11 @@ erDiagram
 | Resource group | `rg-afc-dev` |
 | Static Web App | `afc-web-dev` |
 | Core API (Container App) | `afc-api-dev` |
-| Function apps | `afc-fn-ingest-dev`, `afc-fn-ratings-dev`, `afc-fn-transfer-dev` |
+| Function apps | `afc-fn-ratings-dev`, `afc-fn-transfer-dev` |
 | Cosmos DB | `afc-cosmos-dev` |
-| Event Hubs namespace | `afc-events-dev` |
-| API Management | `afc-apim-dev` |
-| AI Search | `afc-search-dev` |
-| App Configuration | `afc-appconfig-dev` |
+| Scheduled Container Apps Job (planned) | `afc-ingest-dev` |
+| Cost / forecast budgets | `afc-actual-dev`, `afc-forecast-dev` |
+| App Configuration | `afc-appconfig-dev-v2` |
 | Key Vault | `afc-kv-dev` |
 | Container Registry (platform) | `afcacrplatform` (registry names are alphanumeric) |
 

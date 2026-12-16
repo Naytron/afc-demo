@@ -3,12 +3,12 @@ set -euo pipefail
 
 resource_group="${1:?Usage: configure-app-configuration.sh <resource-group> <environment>}"
 environment="${2:?Usage: configure-app-configuration.sh <resource-group> <environment>}"
-store_name="afc-appconfig-${environment}"
 case "$environment" in
   dev|prod) ;;
   *) echo "Environment must be dev or prod." >&2; exit 1 ;;
 esac
 
+store_name="$(bash "$(dirname "$0")/active-configuration-store.sh" "$environment")"
 store_id="$(az appconfig show --name "$store_name" --resource-group "$resource_group" --query id --output tsv)"
 existing_keys="$(az appconfig kv list --name "$store_name" --auth-mode login --all --output json)"
 

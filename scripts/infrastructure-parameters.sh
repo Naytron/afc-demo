@@ -2,7 +2,7 @@
 set -euo pipefail
 
 environment="${1:?Environment required}"
-image="${2:?Image required}"
+candidate_image="${2:?Image required}"
 output="${3:?Output file required}"
 case "$environment" in
   dev|prod) ;;
@@ -16,8 +16,7 @@ if [[ ! "$ACR_RESOURCE_ID" =~ ^/subscriptions/[^/]+/resourceGroups/[^/]+/provide
   exit 1
 fi
 registry_name="${ACR_RESOURCE_ID##*/}"
-api_info="$(az containerapp list --resource-group "rg-afc-${environment}" \
-  --query "[?name=='afc-api-${environment}'].{identity:identity}" --output json)"
+api_info="$(bash scripts/api-infrastructure-state.sh "$environment")"
 api_principal="$(jq -r '.[0].identity.principalId // empty' <<< "$api_info")"
 api_identity_id=""
 api_identity_client_id=""
@@ -52,20 +51,69 @@ if [ -z "$api_principal" ]; then
     exit 1
   fi
 fi
+image="$(jq -er --arg candidate "$candidate_image" '
+  if length == 0 then $candidate
+  elif (.[0].image | type == "string" and length > 0) then .[0].image
+  else error("Cannot preserve the existing API image; refusing infrastructure preview") end' <<< "$api_info")"
 workflow_principal="$(az identity show --name "afc-gh-${environment}" --resource-group "rg-afc-${environment}" \
   --query principalId --output tsv)"
 test -n "$workflow_principal"
 subscription_id="$(az account show --query id --output tsv)"
-store_id="/subscriptions/${subscription_id}/resourceGroups/rg-afc-${environment}/providers/Microsoft.AppConfiguration/configurationStores/afc-appconfig-${environment}"
+bash scripts/validate-action-group.sh "$subscription_id"
+budgets="$(az consumption budget list --resource-group "rg-afc-$environment" \
+  --query "[?name=='afc-actual-$environment' || name=='afc-forecast-$environment']" --output json)"
+budget_start="$(jq -er --arg month "$(date -u +%Y-%m-01)" '
+  if type != "array" then error("Invalid budget inventory")
+  elif length == 0 then $month
+  else map((.timePeriod.startDate // .properties.timePeriod.startDate)[:10]) | unique |
+    if length == 1 and (.[0] | test("^[0-9]{4}-[0-9]{2}-01$")) then .[0]
+    else error("Check existing monthly budget start dates") end
+  end' <<< "$budgets")"
+legacy="afc-appconfig-${environment}"
+target="${legacy}-v2"
+store_id="/subscriptions/${subscription_id}/resourceGroups/rg-afc-${environment}/providers/Microsoft.AppConfiguration/configurationStores/$target"
+stores="$(az appconfig list --resource-group "rg-afc-${environment}" \
+  --query "[?name=='$legacy' || name=='$target'].{name:name,sku:sku.name}" --output json)"
+if ! jq -e --arg legacy "$legacy" --arg target "$target" '
+  type == "array" and length == (unique_by(.name) | length) and
+  all(.[]; (.name == $legacy and (.sku | ascii_downcase) == "standard") or
+           (.name == $target and (.sku | ascii_downcase) == "developer"))' <<< "$stores" >/dev/null; then
+  echo "Unexpected configuration store names or tiers; investigate before migration." >&2; exit 1
+fi
+has_store() { jq -e --arg name "$1" 'any(.[]; .name == $name)' <<< "$stores" >/dev/null; }
+active="$(jq -er 'if length == 0 then "new" elif length == 1 and (.[0].endpoints | length) == 1
+  then .[0].endpoints[0] else error("Cannot identify active configuration endpoint") end' <<< "$api_info")"
+case "${active%/}" in
+  "https://$legacy.azconfig.io") has_store "$legacy" || { echo "Active Standard store missing." >&2; exit 1; } ;;
+  "https://$target.azconfig.io") has_store "$target" || { echo "Active Developer store missing." >&2; exit 1; } ;;
+  new) ;;
+  *) echo "Unexpected active configuration endpoint." >&2; exit 1 ;;
+esac
+legacy_endpoint=""
+case "${CONFIGURATION_MIGRATION:-preserve}" in
+  preserve)
+    if [[ "${active%/}" == "https://$legacy.azconfig.io" ]] || { [ "$active" = new ] && has_store "$legacy"; }; then
+      legacy_endpoint="https://$legacy.azconfig.io"
+    fi ;;
+  verified)
+    has_store "$target" || { echo "Prepare and verify the replacement before cutover." >&2; exit 1; } ;;
+  rollback)
+    has_store "$legacy" || { echo "Cannot roll back without the original store." >&2; exit 1; }
+    legacy_endpoint="https://$legacy.azconfig.io" ;;
+  *) echo "Invalid CONFIGURATION_MIGRATION mode." >&2; exit 1 ;;
+esac
 
+legacy_monitor="$(bash scripts/legacy-availability.sh "$environment" configuration)"
 jq -n --arg owner "$RESOURCE_OWNER" --arg cost "$COST_CENTER" --arg image "$image" \
-  --arg alerts "${ALERT_ACTION_GROUP_ID:-}" \
+  --argjson monitor "$legacy_monitor" \
+  --arg alerts "$ALERT_ACTION_GROUP_ID" --arg start "$budget_start" --arg legacy "$legacy_endpoint" \
   --arg registry "$ACR_RESOURCE_ID" --arg server "${registry_name}.azurecr.io" --arg principal "$api_principal" \
   --arg identity "$api_identity_id" --arg client "$api_identity_client_id" \
   '{owner:{value:$owner},costCenter:{value:$cost},containerImage:{value:$image},
     acrResourceId:{value:$registry},acrLoginServer:{value:$server},apiPrincipalId:{value:$principal},
     apiIdentityId:{value:$identity},apiIdentityClientId:{value:$client},
-    alertActionGroupId:{value:$alerts}}' > "$output"
+    manageLegacyAvailability:{value:$monitor},budgetStartDate:{value:$start},
+    legacyConfigurationEndpoint:{value:$legacy},alertActionGroupId:{value:$alerts}}' > "$output"
 
 adopt_assignment() {
   local principal="$1" scope="$2" role="$3" parameter="$4"
@@ -85,15 +133,13 @@ adopt_assignment() {
 }
 
 # Adopt existing GUIDs only when the configuration store already exists.
-stores="$(az appconfig list --resource-group "rg-afc-${environment}" \
-  --query "[?name=='afc-appconfig-${environment}'].name" --output json)"
-if ! jq -e 'type == "array" and length <= 1' <<< "$stores" > /dev/null; then
-  echo "Configuration store discovery returned unexpected results." >&2
-  exit 1
-fi
-if [ "$(jq length <<< "$stores")" -eq 1 ]; then
+if has_store "$target"; then
   adopt_assignment "$api_principal" "$store_id" "App Configuration Data Reader" apiConfigurationAssignmentName
   adopt_assignment "$workflow_principal" "$store_id" "App Configuration Data Owner" workflowConfigurationAssignmentName
+fi
+if [ "${CONFIGURATION_MIGRATION:-}" = verified ] && ! jq -e \
+  '.apiConfigurationAssignmentName.value and .workflowConfigurationAssignmentName.value' "$output" >/dev/null; then
+  echo "Verify both replacement role assignments before cutover." >&2; exit 1
 fi
 adopt_assignment "$api_principal" "$ACR_RESOURCE_ID" AcrPull registryAssignmentName
 if [ -n "$api_identity_id" ] && ! jq -e '.registryAssignmentName.value | type == "string" and length > 0' "$output" > /dev/null; then

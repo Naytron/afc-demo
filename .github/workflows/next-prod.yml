@@ -99,6 +99,7 @@ jobs:
           RESOURCE_OWNER: ${{ vars.RESOURCE_OWNER }}
           COST_CENTER: ${{ vars.COST_CENTER }}
           ALERT_ACTION_GROUP_ID: ${{ vars.ALERT_ACTION_GROUP_ID }}
+          CONFIGURATION_MIGRATION: ${{ vars.CONFIGURATION_MIGRATION }}
         run: |
           set -euo pipefail
           [[ "$ACR_RESOURCE_ID" == "/subscriptions/$AZURE_SUBSCRIPTION_ID/"* ]]
@@ -163,6 +164,7 @@ jobs:
           RESOURCE_OWNER: ${{ vars.RESOURCE_OWNER }}
           COST_CENTER: ${{ vars.COST_CENTER }}
           ALERT_ACTION_GROUP_ID: ${{ vars.ALERT_ACTION_GROUP_ID }}
+          CONFIGURATION_MIGRATION: ${{ vars.CONFIGURATION_MIGRATION }}
         run: |
           set -euo pipefail
           [[ "$ACR_RESOURCE_ID" == "/subscriptions/$AZURE_SUBSCRIPTION_ID/"* ]]

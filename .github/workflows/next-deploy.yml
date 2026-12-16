@@ -8,10 +8,10 @@ on:
         required: true
         type: string
       phase:
-        description: Run identity, then access, then web in separate reviewed invocations
+        description: Review core changes separately, then identity, access and web
         required: true
         type: choice
-        options: [identity, access, web]
+        options: [core, identity, access, web]
 
 permissions:
   contents: read
@@ -46,7 +46,7 @@ jobs:
           NEXT_DEV_ENABLED: ${{ vars.NEXT_DEV_ENABLED }}
         run: |
           set -euo pipefail
-          if [ "$PHASE" = web ] && [ "$NEXT_DEV_ENABLED" != true ]; then
+          if [[ "$PHASE" = web || "$PHASE" = core ]] && [ "$NEXT_DEV_ENABLED" != true ]; then
             echo "Set repository variable NEXT_DEV_ENABLED=true to transfer dev API deployment ownership before web rollout." >&2
             exit 1
           fi
@@ -111,7 +111,14 @@ jobs:
           RESOURCE_OWNER: ${{ vars.RESOURCE_OWNER }}
           COST_CENTER: ${{ vars.COST_CENTER }}
           ALERT_ACTION_GROUP_ID: ${{ vars.ALERT_ACTION_GROUP_ID }}
+          CONFIGURATION_MIGRATION: ${{ vars.CONFIGURATION_MIGRATION }}
         run: |
+          if [ "$PHASE" = core ]; then
+            image="$(jq -r .apiImage "$RUNNER_TEMP/candidate/release.json")"
+            bash scripts/preview-infrastructure.sh dev "$image" "$RUNNER_TEMP/next-plan" > "$RUNNER_TEMP/next-plan.summary"
+            echo "Preview fingerprint: $(cat "$RUNNER_TEMP/next-plan.signature")"
+            exit 0
+          fi
           export NEXT_WEB_IMAGE="$(jq -r .webImage "$RUNNER_TEMP/candidate/release.json")"
           bash scripts/preview-next-infrastructure.sh dev "$PHASE" "$RUNNER_TEMP/next-plan"
       - name: Retain only the approval fingerprint, never raw plans
@@ -163,7 +170,13 @@ jobs:
           RESOURCE_OWNER: ${{ vars.RESOURCE_OWNER }}
           COST_CENTER: ${{ vars.COST_CENTER }}
           ALERT_ACTION_GROUP_ID: ${{ vars.ALERT_ACTION_GROUP_ID }}
+          CONFIGURATION_MIGRATION: ${{ vars.CONFIGURATION_MIGRATION }}
         run: |
+          if [ "$PHASE" = core ]; then
+            jq -r .apiImage "$RUNNER_TEMP/candidate/release.json" > "$RUNNER_TEMP/approved/next-plan.image"
+            bash scripts/apply-infrastructure.sh dev "$RUNNER_TEMP/approved/next-plan" > "$RUNNER_TEMP/apply.summary"
+            exit 0
+          fi
           export NEXT_WEB_IMAGE="$(jq -r .webImage "$RUNNER_TEMP/candidate/release.json")"
           bash scripts/apply-next-infrastructure.sh dev "$PHASE" "$RUNNER_TEMP/approved/next-plan.signature"
 

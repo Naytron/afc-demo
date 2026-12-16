@@ -15,15 +15,15 @@ if (!string.IsNullOrWhiteSpace(appConfigurationEndpoint)
     throw new InvalidOperationException("AppConfiguration:Endpoint must be an absolute HTTPS URL.");
 }
 
+var degraded = false;
 if (Uri.TryCreate(appConfigurationEndpoint, UriKind.Absolute, out var endpoint))
 {
-    builder.Configuration.AddAzureAppConfiguration(options =>
-        options.Connect(endpoint, new DefaultAzureCredential())
-            .Select("*")
-            .ConfigureKeyVault(vault => vault.SetCredential(new DefaultAzureCredential()))
-            .ConfigureRefresh(refresh => refresh.Register("Application:Sentinel", refreshAll: true))
-            .UseFeatureFlags());
-    builder.Services.AddAzureAppConfiguration();
+    degraded = !ConfigurationBootstrap.TryAttach(builder.Configuration,
+        () => ConfigurationBootstrap.Load(endpoint, new DefaultAzureCredential()));
+    if (!degraded)
+    {
+        builder.Services.AddAzureAppConfiguration();
+    }
 }
 
 var authentication = builder.Configuration.GetSection("Authentication")
@@ -77,6 +77,7 @@ builder.Services.AddMemoryCache();
 builder.Services.AddFeatureManagement();
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddApplicationInsightsTelemetry();
+builder.Services.AddApplicationInsightsTelemetryProcessor<SuccessfulProbeFilter>();
 builder.Services.AddCors(options => options.AddDefaultPolicy(policy =>
     policy.AllowAnyOrigin().AllowAnyHeader().AllowAnyMethod()));
 
@@ -118,7 +119,11 @@ app.UseExceptionHandler(error => error.Run(async context =>
     await Results.Problem("The service could not complete this request. Please try again.",
         statusCode: status).ExecuteAsync(context);
 }));
-if (endpoint is not null)
+if (degraded)
+{
+    app.Logger.LogWarning("App Configuration startup timed out or returned a transient error. Serving demo reads only; restart after recovery.");
+}
+else if (endpoint is not null)
 {
     app.UseAzureAppConfiguration();
 }
@@ -130,7 +135,7 @@ if (authentication.Enabled)
     app.UseAuthorization();
 }
 
-app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
+app.MapGet("/health", () => Results.Ok(new { status = degraded ? "degraded" : "ok" }));
 
 var api = app.MapGroup("/api");
 api.MapGet("/configuration", () => new PublicAppConfiguration(

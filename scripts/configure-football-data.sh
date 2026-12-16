@@ -67,7 +67,7 @@ if ! jq -e --argjson season "$season" '
   exit 1
 fi
 
-store="afc-appconfig-$environment"
+store="$(bash "$(dirname "$0")/active-configuration-store.sh" "$environment" --subscription "$AZURE_SUBSCRIPTION_ID")"
 set_value() {
   az appconfig kv set --name "$store" --subscription "$AZURE_SUBSCRIPTION_ID" --auth-mode login \
     --key "$1" --value "$2" --yes --output none

@@ -11,6 +11,9 @@ cat > "$temp_dir/az" <<'MOCK'
 set -euo pipefail
 printf '%s\n' "$*" >> "$AZ_TEST_LOG"
 case "$*" in
+  "containerapp show "*"AppConfiguration__Endpoint"*)
+    if [[ "$*" = *"afc-api-prod"* ]]; then echo "https://afc-appconfig-prod.azconfig.io"
+    else echo "${CONFIG_ENDPOINT:-https://afc-appconfig-dev-v2.azconfig.io}"; fi ;;
   "appconfig show "*) echo "/subscriptions/test/stores/dev" ;;
   "appconfig kv list "*) echo '[
     {"key":"Authentication:Enabled","value":"true","label":null},
@@ -34,6 +37,10 @@ MOCK
 chmod +x "$temp_dir/curl"
 
 PATH="$temp_dir:$PATH" bash "$root/scripts/configure-app-configuration.sh" rg-afc-dev dev
+grep -q -- 'kv set --name afc-appconfig-dev-v2 ' "$AZ_TEST_LOG"
+if CONFIG_ENDPOINT=https://other.azconfig.io PATH="$temp_dir:$PATH" bash "$root/scripts/configure-app-configuration.sh" rg-afc-dev dev; then
+  echo "An unexpected configuration store was accepted." >&2; exit 1
+fi
 grep -q -- '--key Application:TestValue --value app-configuration-dev-ready' "$AZ_TEST_LOG"
 grep -q -- '--key FootballData:ApiFootballBaseUrl --value https://v3.football.api-sports.io/' "$AZ_TEST_LOG"
 grep -q -- '--key FootballData:Season --value 0' "$AZ_TEST_LOG"
@@ -50,6 +57,7 @@ if PATH="$temp_dir:$PATH" bash "$root/scripts/configure-app-configuration.sh" rg
 fi
 
 PATH="$temp_dir:$PATH" bash "$root/scripts/write-web-configuration.sh" prod "$temp_dir/public.json"
+grep -q -- 'kv show --name afc-appconfig-prod ' "$AZ_TEST_LOG"
 jq -e 'keys == ["ApiBaseUrl"] and .ApiBaseUrl == "https://api.example.test/"' "$temp_dir/public.json" > /dev/null
 if TEST_API_URL="https://user:secret@api.example.test/" PATH="$temp_dir:$PATH" \
   bash "$root/scripts/write-web-configuration.sh" prod "$temp_dir/public.json"; then
