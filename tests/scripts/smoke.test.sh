@@ -31,9 +31,11 @@ fi
 if TEST_CHECKSUM=wrong bash "$root/scripts/smoke.sh" https://site.test https://api.test "$sha" "$checksum"; then
   echo "Mismatched frontend artifact was accepted." >&2; exit 1
 fi
-if HEALTH_STATUS=failed bash "$root/scripts/smoke.sh" https://site.test https://api.test "$sha" "$checksum"; then
-  echo "Unhealthy API was accepted." >&2; exit 1
-fi
+for status in failed degraded; do
+  if HEALTH_STATUS="$status" bash "$root/scripts/smoke.sh" https://site.test https://api.test "$sha" "$checksum"; then
+    echo "Unhealthy API was accepted." >&2; exit 1
+  fi
+done
 if API_CONFIGURATION='{}' bash "$root/scripts/smoke.sh" https://site.test https://api.test "$sha" "$checksum"; then
   echo "Broken API configuration was accepted." >&2; exit 1
 fi

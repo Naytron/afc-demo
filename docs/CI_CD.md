@@ -55,8 +55,8 @@ against live Azure was performed**:
 2. `infra/next-web-access.bicep`: registry-scoped AcrPull using that resolved principal and the shared
    registry-only module. Adopt an existing exact assignment GUID; reject duplicates.
 3. `infra/next-web.bicep`: frontend Container App alongside the existing API/environment, runtime
-   origins, warm replica, separate process probes and an SSR-content availability test/alert.
-   SWA and API monitoring remain intact.
+   origins, separate process probes, prod-only warm replica and SSR-content test/alert.
+   SWA remains intact; legacy uptime checks are explicitly disabled on adoption.
 
 The owner must first configure the protected publisher environment and narrowly scoped OIDC/RBAC.
 The new environment needs `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`,
@@ -71,7 +71,7 @@ Existing non-Next preview/apply wrappers still target the **legacy** template.
 current frontend image during infrastructure changes. On a first image deployment it requires a
 pinned `NEXT_WEB_IMAGE`. It does not create identities, roles, keys or containers.
 `scripts/preview-next-infrastructure.sh <dev|prod> <identity|access|web> <private-output>` compiles
-the selected template, uses **Provider** what-if validation, and invokes the unchanged conservative
+the selected template, uses **Provider** what-if validation, and invokes the conservative
 coverage/fingerprint classifier. It requires `RESOURCE_OWNER`, `COST_CENTER`, and for access/web
 `ACR_RESOURCE_ID`. Run only in an owner-approved private review context after permissions are ready.
 `INDEXING_ENABLED` defaults to `false`; an explicit `true` is honored by the template only in
@@ -110,14 +110,16 @@ Next.js to Azure as part of this change.
    ```bash
    gh workflow run next-deploy.yml --ref main -f source-run="$SOURCE_RUN" -f phase=identity
    gh workflow run next-deploy.yml --ref main -f source-run="$SOURCE_RUN" -f phase=access
-   # Transfer dev API deployment ownership before web activation.
+   # Transfer dev API deployment ownership before core and web activation.
    gh variable set NEXT_DEV_ENABLED --repo Naytron/afc-demo --body true
+   # Follow the cost controls and store migration procedure before switching endpoints.
+   gh workflow run next-deploy.yml --ref main -f source-run="$SOURCE_RUN" -f phase=core
    gh workflow run next-deploy.yml --ref main -f source-run="$SOURCE_RUN" -f phase=web
    ```
 
 `NEXT_DEV_ENABLED` is a **repository** variable, not an App Configuration feature flag.
 When `true`, legacy `cd-dev` still validates main pushes but skips its build/deploy/acceptance lane.
-The Next.js web phase refuses to write without that ownership transfer, and both workflows share
+Both core and web refuse to write without that ownership transfer, and both workflows share
 the `cd-dev` concurrency group so an already-running legacy rollout cannot race it.
 Next.js releases remain manual; setting this variable does not create automatic Next.js deployments.
 Keep the legacy app/resources/artifacts intact. To resume legacy automatic deployment, explicitly
@@ -197,9 +199,9 @@ The tag badge is the highest accepted semantic version, not a live image probe o
 indicator; follow the latest deployment receipt for a rollback's accepted version and exact digests.
 
 The new generated ACA hostname requires no domain purchase but cannot inherit the old SWA default
-hostname. Retain the old app and explicit rollback links. Warm API/frontend replicas and Standard
-availability tests incur ongoing cost after deployment. Without an `ALERT_ACTION_GROUP_ID`, alerts
-are visible in Azure but no email/paging is sent. Customer Entra and real football credentials
+hostname. Retain the old app and explicit rollback links. Prod warm capacity and the two-location
+Standard SSR test incur ongoing costs. Core and prod web deployments require an enabled
+`ALERT_ACTION_GROUP_ID`. Customer Entra and real football credentials
 are independent later activation gates; see [owner instructions](../SETUP.md#manual-entra-checklist-owner-action).
 
 ## 1. Validation and release gates
@@ -283,8 +285,9 @@ before apply, a fresh what-if must match the approved change fingerprint, includ
 values, compiled template and effective parameters. Deletes, unsupported changes, incomplete previews
 and permission failures stop deployment. `Ignore` results for resources outside the deployment are
 excluded even when they share a declared resource type; every declared resource must still appear as
-Create, Modify or NoChange. Linked templates, dynamic types, conditional resources and resource
-loops fail closed.
+Create, Modify or NoChange. Only the exact compiled availability guards are resolved from explicit
+environment and legacy-inventory inputs. Other conditions, linked templates, dynamic types and
+resource loops fail closed.
 Investigate provider expansion limits or noisy diffs rather than bypassing the gate.
 No Complete-mode deployment or automatic drift remediation is provided.
 
@@ -321,6 +324,8 @@ export AZURE_SUBSCRIPTION_ID="$(gh variable get AZURE_SUBSCRIPTION_ID --env "$TA
 export ACR_RESOURCE_ID="$(gh variable get ACR_RESOURCE_ID --env "$TARGET_ENV")"
 export RESOURCE_OWNER="$(gh variable get RESOURCE_OWNER --env "$TARGET_ENV")"
 export COST_CENTER="$(gh variable get COST_CENTER --env "$TARGET_ENV")"
+export ALERT_ACTION_GROUP_ID="$(gh variable get ALERT_ACTION_GROUP_ID --env "$TARGET_ENV")"
+# During migration only, match the reviewed CONFIGURATION_MIGRATION environment value too.
 az() { command az "$@" --subscription "$AZURE_SUBSCRIPTION_ID"; }
 export -f az
 review_dir="$(mktemp -d)"
@@ -360,14 +365,11 @@ immutable owner/repository IDs in its prefix; append the appropriate suffix abov
 The workflows also check for required reviewers before protected writes, so an accidentally
 auto-created bare environment fails closed.
 
-Optionally set `ALERT_ACTION_GROUP_ID` in the release and matching infrastructure/preview environments
-to the same existing Azure Monitor action group ID. Bicep adds a three-region Standard availability
-test of `/api/configuration` every five minutes and a severity-2 alert when two locations fail.
-Without an action group, alerts are visible in Azure but **no email or paging is configured**.
-Standard availability tests and keeping one dev API replica warm incur additional Azure charges.
-Use the same variable when reproducing a plan locally:
-`export ALERT_ACTION_GROUP_ID="$(gh variable get ALERT_ACTION_GROUP_ID --env "$TARGET_ENV")"`
-(omit it if no action group is configured).
+Set `ALERT_ACTION_GROUP_ID` in each release and matching infrastructure/preview environment to
+the same enabled action group in that subscription. Grant scoped group read access and budget
+read access for discovery; apply also needs budget write in the target resource group. Verify
+receiver delivery before rollout. Missing, disabled or inaccessible groups block core preview
+and apply and production web deployment. See [cost controls](#cost-controls-and-store-migration).
 
 Existing `afc-gh-dev`/`afc-gh-prod` identities remain the App Configuration data owners. Infrastructure
 identities need deployment/resource permissions on the environment RG, scoped role-assignment write
@@ -394,6 +396,43 @@ After production bootstrap, set `PROD_INFRA_ENABLED=true` as a repository variab
 attempting promotion. The production promotion workflow fails before provenance or cloud access
 while this variable is unset, `false` or invalid. Enabling it does not provision resources, satisfy
 reviewer gates or bypass the existing managed-identity, private-image and fresh-plan checks.
+
+### Cost controls and store migration
+
+1. **Owner prerequisite:** create a $60 monthly subscription budget in Cost Management covering
+   all resource groups. Configure actual and forecast alerts at $30/$48/$60, splitting into two
+   budgets if necessary. Verify offer support, currency, credit reset date, remaining balance and
+   a test notification. Do not grant subscription write to CI. Core Bicep manages two matching
+   budgets per RG (actual / forecast, not additive), 50/80/100% of $10 dev or $45 prod. Check
+   expiration and renew before expiry. Forecasting needs usage history. Alerts may lag, never
+   stop spend, and cannot prevent the $150 credit shutdown.
+2. **Prepare first in dev.** With `CONFIGURATION_MIGRATION` unset (`preserve`), use the protected
+   core phase or legacy core deployment while it owns the environment. Preview keeps the existing
+   API endpoint and image and creates `afc-appconfig-<env>-v2` on Developer with distinct scoped
+   assignments. New environments without a legacy store use v2 directly. The dev core phase
+   invokes the same core preview/apply scripts as prod, not the frontend template. It uses
+   `next-plan.signature` and the verified candidate API digest as the bootstrap image.
+3. **Owner verification:** Standard cannot downgrade in place. Freeze operator writes; in a private
+   authorized context copy all keys and labels, flag definitions and states, content types, tags,
+   sentinel and Key Vault references (never resolve secrets); restore locks. Compare both stores
+   for parity, verify managed identity reads and release-owner access, and check the new store's
+   request limits. Do not put exports or values in logs, plans or artifacts. The preview identity
+   checks the target tier and assignments, **not data parity**.
+4. **Cut over** only after verification: set `CONFIGURATION_MIGRATION=verified` in matching release,
+   preview and infra environments and run a separate reviewed core deployment. Confirm the endpoint,
+   `status: ok`, expected `/api/configuration`, flag/provider behavior and smoke/browser acceptance.
+   Seeding and operator scripts read the configured API endpoint, not a hardcoded store. Clear the
+   override when stable. For rollback freeze writes, reconcile any new changes back to Standard,
+   confirm its access, set `CONFIGURATION_MIGRATION=rollback` and repeat the approved core and
+   acceptance checks. Clear the override. Retire the old store and its access only with separate
+   owner approval after the rollback window; both stores are billable until then.
+5. **Check both core and web phases.** Incremental deployment does not delete omitted tests.
+   Existing configuration test/alert pairs and the dev SSR pair are discovered and disabled;
+   incomplete pairs require reconciliation. Verify no dev synthetic traffic prevents scale-to-zero.
+   In prod confirm the remaining SSR test checks `The Trophy Cabinet` every five minutes from two
+   locations and pages on both failing. A successful page is not proof of configuration freshness.
+   Verify app memory, cold starts, logs and disabled monitor state before closing the rollout.
+   Review the [cost model and cap risks](ADR/0003-azure-credit-envelope.md) against actual spend.
 
 ## 5. Ownership boundaries
 

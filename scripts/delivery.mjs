@@ -99,21 +99,36 @@ function resourceType(resourceId) {
   return [path[0], ...path.filter((_, index) => index > 0 && index % 2 === 1)].join("/").toLowerCase();
 }
 
-function declaredResources(template, counts = new Map()) {
+function includeAvailability(resource, parameters) {
+  const environment = parameters?.environment?.value;
+  const legacy = parameters?.manageLegacyAvailability?.value;
+  if (["Microsoft.Insights/webtests", "Microsoft.Insights/metricAlerts"].includes(resource.type) &&
+      ["prod", "dev"].includes(environment) && typeof legacy === "boolean") {
+    // Match only the two guards emitted by our Bicep templates, never evaluate arbitrary ARM code.
+    if (resource.condition === "[parameters('manageLegacyAvailability')]") return legacy;
+    if (resource.condition === "[or(equals(parameters('environment'), 'prod'), parameters('manageLegacyAvailability'))]") {
+      return environment === "prod" || legacy;
+    }
+  }
+  throw new Error("Unsupported availability condition or missing preview parameters.");
+}
+
+function declaredResources(template, parameters, counts = new Map()) {
   if (!template || !Array.isArray(template.resources)) {
     throw new Error("Infrastructure template resources cannot be enumerated.");
   }
   for (const resource of template.resources) {
     if (typeof resource.type !== "string" || !/^[a-z0-9.]+(?:\/[a-z0-9.]+)+$/i.test(resource.type) ||
-        resource.copy || resource.condition !== undefined || resource.resources) {
+        resource.copy || resource.resources) {
       throw new Error("Dynamic or nested resource declarations require manual investigation.");
     }
+    if (resource.condition !== undefined && !includeAvailability(resource, parameters)) continue;
     const type = resource.type.toLowerCase();
     if (type === "microsoft.resources/deployments") {
       if (!resource.properties?.template || resource.properties.templateLink) {
         throw new Error("Linked or dynamic deployment templates require manual investigation.");
       }
-      declaredResources(resource.properties.template, counts);
+      declaredResources(resource.properties.template, undefined, counts);
     } else {
       counts.set(type, (counts.get(type) ?? 0) + 1);
     }
@@ -127,7 +142,7 @@ export function analyzeWhatIf(result, template, parameters = {}) {
       (result.potentialChanges && Object.keys(result.potentialChanges).length)) {
     throw new Error("Infrastructure preview failed or was incomplete.");
   }
-  const expected = declaredResources(template);
+  const expected = declaredResources(template, parameters.parameters ?? parameters);
   const seen = new Map();
   const ids = new Set();
   for (const change of result.changes) {

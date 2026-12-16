@@ -7,6 +7,7 @@ trap 'rm -f "$temp_dir/az" "$temp_dir/sleep" "$temp_dir/calls" "$temp_dir/prod.p
 export AZ_TEST_LOG="$temp_dir/calls"
 export ACR_RESOURCE_ID="/subscriptions/test/resourceGroups/platform/providers/Microsoft.ContainerRegistry/registries/registry"
 export RESOURCE_OWNER="test-owner" COST_CENTER="test-cost"
+export ALERT_ACTION_GROUP_ID="/subscriptions/test/resourceGroups/platform/providers/Microsoft.Insights/actionGroups/alerts"
 
 cat > "$temp_dir/az" <<'MOCK'
 #!/usr/bin/env bash
@@ -16,25 +17,33 @@ case "$*" in
   "containerapp list "*".image "*)
     if [ "${API_STATE:-system}" != absent ]; then echo "registry.azurecr.io/afc-api@sha256:existing"; fi ;;
   "containerapp list "*)
+    env=dev
+    if [[ "$*" == *"rg-afc-prod"* ]]; then env=prod; fi
     case "${API_STATE:-system}" in
       absent) echo '[]' ;;
-      user) echo '[{"identity":{"type":"UserAssigned","userAssignedIdentities":{"/subscriptions/test/resourcegroups/prod/providers/microsoft.managedidentity/userassignedidentities/afc-api-prod":{}}}}]' ;;
+      user) echo '[{"endpoints":["https://afc-appconfig-prod-v2.azconfig.io"],"identity":{"type":"UserAssigned","userAssignedIdentities":{"/subscriptions/test/resourcegroups/prod/providers/microsoft.managedidentity/userassignedidentities/afc-api-prod":{}}}}]' ;;
       other) echo '[{"identity":{"type":"UserAssigned","userAssignedIdentities":{"/other":{}}}}]' ;;
       combined) echo '[{"identity":{"type":"SystemAssigned, UserAssigned","principalId":"api-principal","userAssignedIdentities":{"/other":{}}}}]' ;;
       *) if [ -z "${API_PRINCIPAL-api-principal}" ]; then echo '[]'
-         else printf '[{"identity":{"type":"SystemAssigned","principalId":"%s"}}]\n' "${API_PRINCIPAL-api-principal}"; fi ;;
+         else printf '[{"endpoints":["https://afc-appconfig-%s%s.azconfig.io"],"identity":{"type":"SystemAssigned","principalId":"%s"}}]\n' "$env" "${STORE_SUFFIX--v2}" "${API_PRINCIPAL-api-principal}"; fi ;;
     esac ;;
   "identity show "*) echo "workflow-principal" ;;
   "identity list "*) echo '[{"id":"/subscriptions/test/resourceGroups/prod/providers/Microsoft.ManagedIdentity/userAssignedIdentities/afc-api-prod","principalId":"api-user-principal","clientId":"api-client"}]' ;;
   "appconfig list "*)
+    env=dev
+    if [[ "$*" == *"rg-afc-prod"* ]]; then env=prod; fi
     case "${CONFIG_STORE_STATE:-present}" in
       absent) echo '[]' ;;
       denied) exit 3 ;;
-      *) echo '["afc-appconfig-prod"]' ;;
+      legacy) printf '[{"name":"afc-appconfig-%s","sku":"Standard"}]' "$env" ;;
+      *) printf '[{"name":"afc-appconfig-%s","sku":"Standard"},{"name":"afc-appconfig-%s-v2","sku":"Developer"}]' "$env" "$env" ;;
     esac ;;
   "account show "*) echo "test" ;;
+  "monitor action-group show "*) echo "${NOTIFICATIONS_ENABLED:-true}" ;;
+  "consumption budget list "*) echo "${BUDGETS:-[]}" ;;
+  "resource list "*) echo "${MONITORS:-[]}" ;;
   "bicep version"*) echo "Bicep CLI version test" ;;
-  "bicep build-params "*) echo '{"templateJson":"{\"resources\":[{\"type\":\"Microsoft.Web/staticSites\"}]}","parametersJson":"{\"$schema\":\"https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#\",\"contentVersion\":\"1.0.0.0\",\"parameters\":{\"environment\":{\"value\":\"dev\"},\"owner\":{\"value\":\"default-owner\"}}}"}' ;;
+  "bicep build-params "*) echo '{"templateJson":"{\"resources\":[{\"type\":\"Microsoft.Web/staticSites\"},{\"type\":\"Microsoft.Consumption/budgets\"},{\"type\":\"Microsoft.Consumption/budgets\"}]}","parametersJson":"{\"$schema\":\"https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#\",\"contentVersion\":\"1.0.0.0\",\"parameters\":{\"environment\":{\"value\":\"dev\"},\"owner\":{\"value\":\"default-owner\"}}}"}' ;;
   "containerapp show "*)
     printf '{"latest":"new","ready":"%s","image":"expected-image","mode":"Single","state":"Succeeded"}' "${API_READY:-new}" ;;
   "role assignment list "*)
@@ -45,7 +54,7 @@ case "$*" in
     else echo '["existing-role-guid"]'; fi ;;
   "deployment group what-if "*)
     if [ "${PREVIEW_ERROR:-false}" = true ]; then exit 1; fi
-    printf '{"status":"Succeeded","changes":[{"resourceId":"/subscriptions/test/resourceGroups/dev/providers/Microsoft.Web/staticSites/web","changeType":"Modify","delta":[{"path":"properties.sku","after":"%s"}]}]}' "${PLAN_SKU:-Free}" ;;
+    printf '{"status":"Succeeded","changes":[{"resourceId":"/subscriptions/test/resourceGroups/dev/providers/Microsoft.Consumption/budgets/actual","changeType":"Create"},{"resourceId":"/subscriptions/test/resourceGroups/dev/providers/Microsoft.Consumption/budgets/forecast","changeType":"NoChange"},{"resourceId":"/subscriptions/test/resourceGroups/dev/providers/Microsoft.Web/staticSites/web","changeType":"Modify","delta":[{"path":"properties.sku","after":"%s"}]}]}' "${PLAN_SKU:-Free}" ;;
   "deployment group create "*) ;;
   *) echo "Unexpected az arguments: $*" >&2; exit 1 ;;
 esac
@@ -56,6 +65,33 @@ chmod +x "$temp_dir/sleep"
 export PATH="$temp_dir:$PATH"
 cd "$root"
 
+for group in '' '/other' "${ALERT_ACTION_GROUP_ID/test/foreign}"; do
+  if ALERT_ACTION_GROUP_ID="$group" bash scripts/infrastructure-parameters.sh dev candidate "$temp_dir/prod.parameters.json"; then
+    echo "Invalid notification group was accepted." >&2; exit 1
+  fi
+done
+if NOTIFICATIONS_ENABLED=false bash scripts/infrastructure-parameters.sh dev candidate "$temp_dir/prod.parameters.json"; then
+  echo "Disabled notification group was accepted." >&2; exit 1
+fi
+BUDGETS='[{"timePeriod":{"startDate":"2026-01-01T00:00:00Z"}}]' \
+  MONITORS='[{"name":"afc-configuration-availability-dev","type":"microsoft.insights/webtests"},{"name":"afc-configuration-unavailable-dev","type":"Microsoft.Insights/metricAlerts"}]' \
+  bash scripts/infrastructure-parameters.sh dev candidate "$temp_dir/prod.parameters.json"
+jq -e '.budgetStartDate.value == "2026-01-01" and .manageLegacyAvailability.value == true' "$temp_dir/prod.parameters.json" >/dev/null
+if MONITORS='[{"name":"afc-configuration-availability-dev","type":"Microsoft.Insights/webtests"}]' \
+    bash scripts/infrastructure-parameters.sh dev candidate "$temp_dir/prod.parameters.json"; then
+  echo "Incomplete monitor adoption passed." >&2; exit 1
+fi
+STORE_SUFFIX='' CONFIG_STORE_STATE=legacy bash scripts/infrastructure-parameters.sh dev candidate "$temp_dir/prod.parameters.json"
+jq -e '.legacyConfigurationEndpoint.value == "https://afc-appconfig-dev.azconfig.io" and
+  (has("apiConfigurationAssignmentName") | not)' "$temp_dir/prod.parameters.json" >/dev/null
+if STORE_SUFFIX='' CONFIG_STORE_STATE=legacy CONFIGURATION_MIGRATION=verified bash scripts/infrastructure-parameters.sh dev candidate "$temp_dir/prod.parameters.json"; then
+  echo "Unprepared replacement accepted." >&2; exit 1
+fi
+STORE_SUFFIX='' CONFIGURATION_MIGRATION=verified bash scripts/infrastructure-parameters.sh dev candidate "$temp_dir/prod.parameters.json"
+jq -e '.legacyConfigurationEndpoint.value == ""' "$temp_dir/prod.parameters.json" >/dev/null
+CONFIGURATION_MIGRATION=rollback bash scripts/infrastructure-parameters.sh dev candidate "$temp_dir/prod.parameters.json"
+jq -e '.legacyConfigurationEndpoint.value == "https://afc-appconfig-dev.azconfig.io"' "$temp_dir/prod.parameters.json" >/dev/null
+
 bash scripts/preview-infrastructure.sh dev registry.azurecr.io/afc-api@sha256:candidate "$temp_dir/plan.json"
 grep -q 'deployment group what-if .*--validation-level Provider ' "$AZ_TEST_LOG"
 test "$(cat "$temp_dir/plan.json.image")" = "registry.azurecr.io/afc-api@sha256:existing"
@@ -63,6 +99,8 @@ jq -e '.apiConfigurationAssignmentName.value == "existing-role-guid" and
   .workflowConfigurationAssignmentName.value == "existing-role-guid" and
   .registryAssignmentName.value == "existing-role-guid"' "$temp_dir/plan.json.parameters.json" > /dev/null
 jq -e '.parameters.environment.value == "dev" and .parameters.owner.value == "test-owner" and
+  .parameters.manageLegacyAvailability.value == false and
+  .parameters.alertActionGroupId.value == env.ALERT_ACTION_GROUP_ID and
   .parameters.apiPrincipalId.value == "api-principal" and
   .parameters.registryAssignmentName.value == "existing-role-guid"' "$temp_dir/plan.json.compiled-parameters.json" > /dev/null
 rm "$temp_dir/plan.json" "$temp_dir/plan.json.template.json" "$temp_dir/plan.json.compiled-parameters.json"

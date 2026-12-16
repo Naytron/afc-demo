@@ -10,6 +10,7 @@ param acrLoginServer string
 param webImage string
 param apiUrl string
 param alertActionGroupId string = ''
+param manageLegacyAvailability bool = false
 @description('Explicit production-only indexing opt-in. Pages with synthetic or missing source metadata still remain noindex.')
 param indexingEnabled bool = false
 
@@ -66,8 +67,8 @@ resource web 'Microsoft.App/containerApps@2024-03-01' = {
           name: 'web'
           image: webImage
           resources: {
-            cpu: json(environment == 'prod' ? '0.5' : '0.25')
-            memory: environment == 'prod' ? '1Gi' : '0.5Gi'
+            cpu: json('0.25')
+            memory: '0.5Gi'
           }
           env: [
             { name: 'API_BASE_URL', value: apiUrl }
@@ -102,14 +103,14 @@ resource web 'Microsoft.App/containerApps@2024-03-01' = {
         }
       ]
       scale: {
-        minReplicas: 1
+        minReplicas: environment == 'prod' ? 1 : 0
         maxReplicas: environment == 'prod' ? 3 : 1
       }
     }
   }
 }
 
-resource availability 'Microsoft.Insights/webtests@2022-06-15' = {
+resource availability 'Microsoft.Insights/webtests@2022-06-15' = if (environment == 'prod' || manageLegacyAvailability) {
   name: 'afc-next-web-availability-${environment}'
   location: location
   kind: 'standard'
@@ -118,14 +119,13 @@ resource availability 'Microsoft.Insights/webtests@2022-06-15' = {
     SyntheticMonitorId: 'afc-next-web-availability-${environment}'
     Name: 'AFC ${environment} server-rendered football'
     Kind: 'standard'
-    Enabled: true
+    Enabled: environment == 'prod'
     Frequency: 300
     Timeout: 30
     RetryEnabled: true
     Locations: [
       { Id: 'us-va-ash-azr' }
       { Id: 'us-ca-sjc-azr' }
-      { Id: 'emea-gb-db3-azr' }
     ]
     Request: {
       RequestUrl: '${siteOrigin}/'
@@ -146,14 +146,14 @@ resource availability 'Microsoft.Insights/webtests@2022-06-15' = {
   }
 }
 
-resource availabilityAlert 'Microsoft.Insights/metricAlerts@2018-03-01' = {
+resource availabilityAlert 'Microsoft.Insights/metricAlerts@2018-03-01' = if (environment == 'prod' || manageLegacyAvailability) {
   name: 'afc-next-web-unavailable-${environment}'
   location: 'global'
   tags: tags
   properties: {
     description: 'Public SSR football content failed in two locations. Check web logs and upstream API health.'
     severity: 2
-    enabled: true
+    enabled: environment == 'prod'
     autoMitigate: true
     scopes: [availability.id, insights.id]
     evaluationFrequency: 'PT1M'
@@ -164,7 +164,7 @@ resource availabilityAlert 'Microsoft.Insights/metricAlerts@2018-03-01' = {
       componentId: insights.id
       failedLocationCount: 2
     }
-    actions: empty(alertActionGroupId) ? [] : [{ actionGroupId: alertActionGroupId }]
+    actions: environment == 'prod' ? [{ actionGroupId: alertActionGroupId }] : []
   }
 }
 

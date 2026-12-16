@@ -64,11 +64,11 @@ See [delivery gates](./DELIVERY_PLAN.md#public-first-migration-execution-order).
 
 - AI player ratings (Foundry + Semantic Kernel) + user ratings.
 - Daily AI transfer‑news agent.
-- AI Search across results/players/ratings/stats.
+- Cosmos retrieval across results/players/ratings/stats.
 
 ## Longer‑term (Stage 8+ / Future)
 
-- API Management governance + backend admin portal.
+- Core API governance + backend admin portal.
 - **Premium account tier** unlocking additional features.
 - **Native iOS app** (evaluate .NET MAUI vs Swift) with **APNs** push, replacing web‑push where
   richer capabilities are needed.

@@ -8,8 +8,16 @@ All notable changes to this project are documented here. The format is based on
 
 ### Added
 
+- Resource-group cost and forecast alerts, workspace ingestion caps and a protected Next.js dev
+  core phase for staged App Configuration migration. See [ADR-0003](docs/ADR/0003-azure-credit-envelope.md).
 - Protected Next.js production promotion of the exact dev-accepted images, including phased API
   identity bootstrap, reviewed infrastructure previews, deployed acceptance and deployment history.
+
+### Changed
+
+- Right-size both Container Apps, allow dev scale-to-zero and retain one two-location production
+  SSR check. Developer configuration refreshes every five minutes; transient startup outages
+  permit labeled demo reads only and block release acceptance. Operator cutover is required.
 
 ### Fixed
 

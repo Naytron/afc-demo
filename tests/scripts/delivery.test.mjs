@@ -226,6 +226,34 @@ test("what-if ignores unrelated resources even when their type is declared", () 
   assert.equal(analyzeWhatIf(result, nested).changed, false);
 });
 
+test("availability guards require explicit inputs and exact coverage including both budgets", () => {
+  const id = "/subscriptions/test/resourceGroups/dev/providers/";
+  const budget = { type: "Microsoft.Consumption/budgets" };
+  const core = "[parameters('manageLegacyAvailability')]";
+  const web = "[or(equals(parameters('environment'), 'prod'), parameters('manageLegacyAvailability'))]";
+  const resources = condition => [budget, budget, { type: "Microsoft.Insights/webtests", condition },
+    { type: "Microsoft.Insights/metricAlerts", condition }];
+  const changes = resources(web).map(({ type }, i) => ({ resourceId: `${id}${type}/${i}`, changeType: "NoChange" }));
+  const budgets = changes.slice(0, 2);
+  const analyze = (condition, values, rows) => analyzeWhatIf({ status: "Succeeded", changes: rows },
+    { resources: resources(condition) }, values);
+  for (const environment of ["dev", "prod"]) {
+    for (const legacy of [true, false]) {
+      const values = { environment: { value: environment }, manageLegacyAvailability: { value: legacy } };
+      for (const condition of [core, web]) {
+        const monitors = legacy || (environment === "prod" && condition === web);
+        const expected = monitors ? changes : budgets;
+        assert.equal(analyze(condition, { parameters: values }, expected).changed, false);
+        assert.throws(() => analyze(condition, values, monitors ? budgets : changes));
+        assert.throws(() => analyze(condition, values, expected.slice(1)), /does not cover/);
+      }
+      assert.throws(() => analyze("[not(parameters('manageLegacyAvailability'))]", values, budgets));
+    }
+  }
+  assert.throws(() => analyze(core, {}, budgets), /missing preview parameters/);
+  assert.throws(() => analyze(web, { environment: { value: "dev" }, manageLegacyAvailability: { value: "false" } }, budgets));
+});
+
 test("approval signatures ignore ordering but detect changed properties", () => {
   const change = { resourceId, changeType: "Modify", delta: [{ path: "properties.sku", after: "Free", before: "Standard" }] };
   const analyze = changes => analyzeWhatIf({ status: "Succeeded", changes }, template);
@@ -424,6 +452,9 @@ test("Next.js production promotes only the exact accepted images through reviewe
 
 test("Next.js dev rollout cannot skip source, approval, fresh preview or deployed acceptance gates", () => {
   const next = workflow("next-deploy");
+  assert.ok(next.on.workflow_dispatch.inputs.phase.options.includes("core"));
+  assert.match(commands(next.jobs.preview), /preview-infrastructure.sh dev/);
+  assert.match(commands(next.jobs.infrastructure), /apply-infrastructure.sh dev/);
   assert.equal(next.concurrency.group, workflow("cd-dev").concurrency.group);
   assert.equal(workflow("cd-dev").jobs.build.if, "vars.NEXT_DEV_ENABLED != 'true'");
   assert.match(commands(next.jobs.provenance), /NEXT_DEV_ENABLED.*!= true/);

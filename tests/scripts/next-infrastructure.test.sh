@@ -6,12 +6,15 @@ trap 'rm -f "$temp_dir/az" "$temp_dir/calls" "$temp_dir/parameters.json" "$temp_
 export AZ_TEST_LOG="$temp_dir/calls"
 export AZURE_SUBSCRIPTION_ID="test" RESOURCE_OWNER="test-owner" COST_CENTER="test-cost"
 export ACR_RESOURCE_ID="/subscriptions/test/resourceGroups/platform/providers/Microsoft.ContainerRegistry/registries/registry"
+export ALERT_ACTION_GROUP_ID="/subscriptions/test/resourceGroups/platform/providers/Microsoft.Insights/actionGroups/alerts"
 export NEXT_WEB_IMAGE="registry.azurecr.io/afc-web-next@sha256:$(printf 'a%.0s' {1..64})"
 cat > "$temp_dir/az" <<'MOCK'
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s\n' "$*" >> "$AZ_TEST_LOG"
 case "$*" in
+  "monitor action-group show "*) echo true ;;
+  "resource list "*) echo "${MONITORS:-[]}" ;;
   "identity list "*)
     if [ "${MISSING_IDENTITY:-false}" = true ]; then echo '[]'
     else echo '[{"id":"/identity/frontend","principalId":"frontend-principal"}]'; fi ;;
@@ -50,7 +53,13 @@ if ROLE_NAMES='["duplicate-one","duplicate-two"]' bash scripts/next-infrastructu
   echo "Duplicate role assignments were accepted." >&2; exit 1
 fi
 bash scripts/next-infrastructure-parameters.sh dev web "$temp_dir/parameters.json"
-jq -e --arg image "$NEXT_WEB_IMAGE" '.webImage.value == $image and (.apiUrl.value | startswith("https://")) and .indexingEnabled.value == false' "$temp_dir/parameters.json" >/dev/null
+jq -e --arg image "$NEXT_WEB_IMAGE" '.webImage.value == $image and (.apiUrl.value | startswith("https://")) and .indexingEnabled.value == false and .manageLegacyAvailability.value == false' "$temp_dir/parameters.json" >/dev/null
+MONITORS='[{"name":"afc-next-web-availability-dev","type":"Microsoft.Insights/webtests"},{"name":"afc-next-web-unavailable-dev","type":"Microsoft.Insights/metricAlerts"}]' \
+  bash scripts/next-infrastructure-parameters.sh dev web "$temp_dir/parameters.json"
+jq -e '.manageLegacyAvailability.value == true' "$temp_dir/parameters.json" >/dev/null
+if ALERT_ACTION_GROUP_ID='' bash scripts/next-infrastructure-parameters.sh prod web "$temp_dir/parameters.json"; then
+  echo "Production accepted a missing alert group." >&2; exit 1
+fi
 INDEXING_ENABLED=true bash scripts/next-infrastructure-parameters.sh prod web "$temp_dir/parameters.json"
 jq -e '.indexingEnabled.value == true' "$temp_dir/parameters.json" >/dev/null
 if INDEXING_ENABLED=invalid bash scripts/next-infrastructure-parameters.sh prod web "$temp_dir/parameters.json"; then

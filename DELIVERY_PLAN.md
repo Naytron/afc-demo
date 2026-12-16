@@ -40,11 +40,11 @@ timeline
     M1 Local baseline : Trophy screen running locally (Aspire)
     M2 Cloud baseline : Site live in Azure + CI/CD
     M3 Identity : Entra External ID + accounts (Cosmos)
-    M4 Live data : Lineup notifications (Event Hubs, API-Football)
+    M4 Live data : Scheduled ingestion job, Cosmos change feed, API-Football
     M5 AI ratings : Foundry + Semantic Kernel player ratings
     M6 AI news : Daily transfer-news agent
-    M7 Discovery : Azure AI Search
-    M8 Govern & admin : APIM + admin portal + WAF hardening
+    M7 Discovery : Cosmos retrieval
+    M8 Govern & admin : Core API policies + admin portal + WAF hardening
     M9 Mobile polish : PWA hardening; native iOS deferred
 ```
 
@@ -54,11 +54,11 @@ timeline
 | M1 | 1 | Local simple site | — (Aspire local only) |
 | M2 | 2 | Deploy to Azure | Static Web Apps, Container Apps, App Config, App Insights, Bicep, ACR |
 | M3 | 3 | Accounts & auth | Entra External ID, Cosmos DB |
-| M4 | 4 | Lineup notifications | Event Hubs, ingestion Functions, push channel |
+| M4 | 4 | Lineup notifications | Scheduled Container Apps Job, Cosmos change feed, push channel |
 | M5 | 5 | Player ratings | Foundry, Semantic Kernel, ratings Function |
 | M6 | 6 | Transfer news | Scheduled agent Function |
-| M7 | 7 | Search | Azure AI Search |
-| M8 | 8 | Governance & admin | API Management, Admin portal, Key Vault hardening |
+| M7 | 7 | Search | Cosmos queries and optional vector index |
+| M8 | 8 | Governance & admin | Core API controls, admin portal, Key Vault hardening |
 | M9 | 9 | Mobile polish | (PWA hardening; iOS deferred) |
 
 ---
@@ -118,6 +118,26 @@ timeline
 | afc-api-dev/prod | Container App | ✅ | ✅ | ✅ | dev ✅; prod protected | |
 | afc-appconfig | App Config | ✅ | ✅ | ✅ | dev ✅; prod protected | flags |
 
+### Credit and capacity gate
+
+Before each rollout, check remaining credit, actual RU, log volume, cold starts and memory.
+Keep the demo below the $150 credit ceiling. [ADR-0003](docs/ADR/0003-azure-credit-envelope.md)
+models both environments at low traffic, not measured spend. The owner must configure the $60
+subscription backstop and [review migration](docs/CI_CD.md#cost-controls-and-store-migration).
+
+| Monthly USD | Existing design | Right-sized design |
+| --- | ---: | ---: |
+| App Configuration | $73.00 | $7.30 |
+| Availability | $52.56 | $8.76 |
+| Containers before grants | $43.76 | $15.67 |
+| ACR, Cosmos, Key Vault and SWA | $5.60 | $5.60 |
+| Logs | $0 at low volume | $0–11.39 |
+| Total, unrounded inputs | $174.91 | $37.32–48.71 |
+
+- ☐ Enable action groups and verify actual/forecast alerts for $10 dev and $45 prod budgets.
+- ☐ Stage Developer stores and verify cutover; retire old stores only after rollback review.
+- ☐ Verify dev scale-to-zero, warm prod, one two-location SSR check and disabled legacy tests.
+
 ### Stage 3 — Accounts & auth
 
 - ☐ Microsoft Entra External ID tenant and sign-up/sign-in user flow (owner must create/own the
@@ -143,8 +163,8 @@ timeline
   validation and synthetic HTTP contract tests. Mock remains active; key/season coverage and live
   end-to-end validation are still required. Other competitions are not yet integrated.
 - ☐ Switch provider to **API-Football** (lineups) behind the abstraction
-- ☐ Timer ingestion Function → Event Hubs (`fixture`/`lineup` events)
-- ☐ Core API projects events to Cosmos; triggers push to opted‑in users
+- ☐ Scheduled Container Apps Job writes fixture/lineup projections to serverless Cosmos
+- ☐ Deduplicate Cosmos change-feed deliveries; notify only opted-in users
 - ☐ Push channel wired (web push; note APNs for future native)
 - ☐ Integration test: simulated lineup event → notification delivered
 - **Exit:** posting a lineup event notifies opted‑in accounts; trophy screen still green.
@@ -167,17 +187,17 @@ timeline
 
 ### Stage 7 — Search (flagged)
 
-- ☐ Azure AI Search index over fixtures/results/ratings/stats projected from Cosmos
+- ☐ Query Cosmos for fixtures/results/ratings/stats; measure built-in vector search RU and relevance
 - ☐ Search API + UI; relevance tuning; grounding for AI answers
 - ☐ Feature flag `search`
 - **Exit:** users can search results/players/ratings/stats with relevant hits.
 
 ### Stage 8 — Governance & admin
 
-- ☐ **API Management** in front of Core API (products, keys, rate limits, policies)
+- ☐ Enforce rate limits, access policies, request validation and audit in the Core API
 - ☐ **Admin portal** (Container App) for content/data edits (CRUD) with admin RBAC
 - ☐ Key Vault hardening, WAF security review, cost review, alerting/dashboards
-- **Exit:** all clients call via APIM; admins manage data; WAF review actioned.
+- **Exit:** clients use governed API routes; admins manage data; WAF review actioned.
 
 ### Stage 9 — Mobile polish
 
@@ -198,6 +218,6 @@ timeline
 | --- | --- |
 | Free data tier lacks lineups/stats | Provider abstraction; upgrade to API-Football at Stage 4 (planned). |
 | iOS PWA push limitations | Web push now; APNs/native documented for Stage 9/future. |
-| AI hallucination in news/ratings | Grounding via AI Search, confidence scoring, human‑in‑the‑loop review. |
-| Cost creep from AI/search | Scale‑to‑zero, pooled non‑prod capacity, flags to disable idle features. |
-| 3rd‑party rate limits | Cache in Cosmos, ingestion cadence tuning, APIM throttling. |
+| AI hallucination in news/ratings | Grounding via Cosmos retrieval, confidence scoring, human‑in‑the‑loop review. |
+| Cost creep from AI/search | Measure RU and model spend, keep flags off until the credit envelope allows activation. |
+| 3rd‑party rate limits | Cache in Cosmos, tune job cadence and throttle requests in the API. |

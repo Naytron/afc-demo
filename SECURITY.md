@@ -35,8 +35,8 @@ Well‑Architected Framework and the WAF‑for‑AI guidance. Security controls 
 
 ### Service‑to‑service
 
-- **Managed identities** for every Azure service interaction (Cosmos, App Config, Key Vault, Event
-  Hubs, AI Search, Foundry). **No connection strings or keys in code or pipelines.**
+- **Managed identities** for every Azure service interaction (Cosmos, App Config, Key Vault,
+  Foundry). **No connection strings or keys in code or pipelines.**
 - **Least‑privilege RBAC**: scoped data‑plane roles (e.g., Cosmos DB Built‑in Data Contributor,
   Key Vault Secrets User) per identity, per environment.
 - The prepared Next.js identity is a separately bootstrapped UAMI with only registry-scoped AcrPull.
@@ -45,7 +45,7 @@ Well‑Architected Framework and the WAF‑for‑AI guidance. Security controls 
 
 ### Administrators
 
-- Admin portal (Stage 8) is gated by an **admin app role**/group and fronted by **API Management**;
+- Admin portal (Stage 8) requires an **admin app role**/group enforced by the Core API;
   privileged operations are audited.
 
 ### CI/CD
@@ -58,8 +58,9 @@ Well‑Architected Framework and the WAF‑for‑AI guidance. Security controls 
 ## 2. Secrets & configuration
 
 - **Key Vault** (`afc-kv-<env>`) stores secrets (e.g., API-Football key, push credentials).
-- **App Configuration** (`afc-appconfig-<env>`) stores non‑secret config + **feature flags**;
-  secret references point at Key Vault.
+- **App Configuration** (`afc-appconfig-<env>-v2` after cutover) stores non‑secret config and
+  feature flags; secret references point at Key Vault. Transient cold-start fallback permits
+  synthetic public reads only; no sign-in, account writes, privileged features or persisted secrets.
 - Access via managed identity only. **Secret scanning** and **push protection** enabled on the repo.
 - Local dev uses **user‑secrets** / `.env` (git‑ignored) and never commits real keys; a mock provider
   removes the need for real keys at Stage 1.
@@ -76,8 +77,7 @@ Well‑Architected Framework and the WAF‑for‑AI guidance. Security controls 
 
 ## 3. Network & gateway
 
-- **API Management** (Stage 8) enforces product keys, rate limiting, IP/JWT validation, and payload
-  policies for all callable APIs.
+- Stage 8 puts rate limiting, token validation, payload controls and audit in the **Core API**.
 - Container Apps use **ingress restrictions**; internal services are not publicly exposed.
 - Single US region initially; design leaves room for **Front Door/WAF** at the edge in the future.
 
@@ -100,7 +100,7 @@ Well‑Architected Framework and the WAF‑for‑AI guidance. Security controls 
 ## 5. AI‑specific security (WAF for AI)
 
 - **Model/version pinning** in Foundry; changes tracked via ADR/CHANGELOG.
-- **Grounding**: transfer‑news and search answers are grounded in retrieved content (AI Search) with
+- **Grounding**: transfer‑news and search answers are grounded in retrieved Cosmos content with
   **confidence scoring**.
 - **Human‑in‑the‑loop** for user‑facing generated content (ratings/news) before broad display.
 - **Prompt/response logging** with PII filtering for evaluation and abuse detection.
@@ -114,10 +114,10 @@ Well‑Architected Framework and the WAF‑for‑AI guidance. Security controls 
 | --- | --- | --- |
 | **Spoofing** | Fake tokens / IdP impersonation | OIDC token validation, OIDC federation, no static creds |
 | **Tampering** | Altering ratings/content | AuthZ on writes, server‑side validation, audit logs |
-| **Repudiation** | Denying an admin change | Audit trail via App Insights + APIM logs |
+| **Repudiation** | Denying an admin change | API audit trail via App Insights |
 | **Information disclosure** | Leaking keys/PII | Key Vault + managed identity, least‑privilege RBAC, secret scanning |
-| **Denial of service** | Abusive traffic / 3rd‑party rate limits | APIM throttling, caching in Cosmos, scale rules |
-| **Elevation of privilege** | User accessing admin ops | Admin role/group, APIM policy, RBAC separation |
+| **Denial of service** | Abusive traffic / 3rd‑party rate limits | API throttling, caching in Cosmos, scale rules |
+| **Elevation of privilege** | User accessing admin ops | Admin role/group, API policy, RBAC separation |
 | **AI abuse** | Prompt injection / bad content | Input sanitization, grounding, content safety, human review |
 
 ---

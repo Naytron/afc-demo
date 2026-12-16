@@ -12,15 +12,21 @@ param costCenter string
 param acrLoginServer string
 param containerImage string
 param acrResourceId string
-@description('Optional existing Azure Monitor action group for availability notifications. Alerts remain visible in Azure when empty.')
+@description('Required by protected deployment. Existing enabled Azure Monitor action group for cost alerts.')
 param alertActionGroupId string = ''
+@description('UTC first of the creation month, preserved by preview discovery on redeploy.')
+param budgetStartDate string = utcNow('yyyy-MM-01')
+@description('Disable a previously deployed test and alert without creating them on new stacks.')
+param manageLegacyAvailability bool = false
 @description('Principal ID of the bootstrapped API identity, resolved before the infrastructure preview.')
 param apiPrincipalId string = ''
 @description('Optional pre-provisioned API identity for first-time deployments.')
 param apiIdentityId string = ''
 param apiIdentityClientId string = ''
-param apiConfigurationAssignmentName string = guid(resourceGroup().id, 'afc-api-${environment}', 'configuration-reader')
-param workflowConfigurationAssignmentName string = guid(resourceGroup().id, 'afc-gh-${environment}', 'configuration-owner')
+@description('Keep the original endpoint during preparation or an approved rollback.')
+param legacyConfigurationEndpoint string = ''
+param apiConfigurationAssignmentName string = guid(resourceGroup().id, 'afc-api-${environment}', 'configuration-reader-v2')
+param workflowConfigurationAssignmentName string = guid(resourceGroup().id, 'afc-gh-${environment}', 'configuration-owner-v2')
 param registryAssignmentName string = guid(acrResourceId, resourceGroup().id, 'afc-api-${environment}', 'AcrPull')
 
 resource workflowIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' existing = {
@@ -44,7 +50,48 @@ resource logAnalytics 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
       name: 'PerGB2018'
     }
     retentionInDays: 30
+    workspaceCapping: {
+      dailyQuotaGb: json(environment == 'prod' ? '0.25' : '0.05')
+    }
   }
+}
+
+var budget = {
+  category: 'Cost'
+  amount: environment == 'prod' ? 45 : 10
+  timeGrain: 'Monthly'
+  timePeriod: {
+    startDate: '${budgetStartDate}T00:00:00Z'
+  }
+}
+var notification = {
+  enabled: true
+  operator: 'GreaterThanOrEqualTo'
+  contactEmails: []
+  contactGroups: [alertActionGroupId]
+}
+
+// Keep each budget within the Consumption API's five-notification limit.
+resource actualBudget 'Microsoft.Consumption/budgets@2024-08-01' = {
+  name: 'afc-actual-${environment}'
+  properties: union(budget, {
+    notifications: {
+      actual50: union(notification, { threshold: 50, thresholdType: 'Actual' })
+      actual80: union(notification, { threshold: 80, thresholdType: 'Actual' })
+      actual100: union(notification, { threshold: 100, thresholdType: 'Actual' })
+    }
+  })
+}
+
+resource forecastBudget 'Microsoft.Consumption/budgets@2024-08-01' = {
+  name: 'afc-forecast-${environment}'
+  properties: union(budget, {
+    notifications: {
+      forecast50: union(notification, { threshold: 50, thresholdType: 'Forecasted' })
+      forecast80: union(notification, { threshold: 80, thresholdType: 'Forecasted' })
+      forecast100: union(notification, { threshold: 100, thresholdType: 'Forecasted' })
+    }
+  })
 }
 
 resource applicationInsights 'Microsoft.Insights/components@2020-02-02' = {
@@ -58,18 +105,21 @@ resource applicationInsights 'Microsoft.Insights/components@2020-02-02' = {
   }
 }
 
-resource appConfiguration 'Microsoft.AppConfiguration/configurationStores@2023-03-01' = {
-  name: 'afc-appconfig-${environment}'
+// Standard stores cannot be downgraded in place. The original remains available for rollback.
+resource appConfiguration 'Microsoft.AppConfiguration/configurationStores@2024-05-01' = {
+  name: 'afc-appconfig-${environment}-v2'
   location: location
   tags: tags
   sku: {
-    name: 'standard'
+    name: 'developer'
   }
   properties: {
     disableLocalAuth: true
     publicNetworkAccess: 'Enabled'
   }
 }
+
+var configurationEndpoint = empty(legacyConfigurationEndpoint) ? appConfiguration.properties.endpoint : legacyConfigurationEndpoint
 
 resource containerEnvironment 'Microsoft.App/managedEnvironments@2024-03-01' = {
   name: 'afc-cae-${environment}'
@@ -126,7 +176,7 @@ resource api 'Microsoft.App/containerApps@2024-03-01' = {
           env: concat([
             {
               name: 'AppConfiguration__Endpoint'
-              value: appConfiguration.properties.endpoint
+              value: configurationEndpoint
             }
             {
               name: 'APPLICATIONINSIGHTS_CONNECTION_STRING'
@@ -139,8 +189,8 @@ resource api 'Microsoft.App/containerApps@2024-03-01' = {
             }
           ])
           resources: {
-            cpu: json(environment == 'prod' ? '0.5' : '0.25')
-            memory: environment == 'prod' ? '1Gi' : '0.5Gi'
+            cpu: json('0.25')
+            memory: '0.5Gi'
           }
           // Infrastructure adopts the current image before releasing code, so retain its health route.
           probes: [
@@ -179,7 +229,7 @@ resource api 'Microsoft.App/containerApps@2024-03-01' = {
         }
       ]
       scale: {
-        minReplicas: 1
+        minReplicas: environment == 'prod' ? 1 : 0
         maxReplicas: environment == 'prod' ? 3 : 1
       }
     }
@@ -243,14 +293,14 @@ module registryAccess 'registry-access.bicep' = {
 
 output apiUrl string = 'https://${api.properties.configuration.ingress.fqdn}'
 output apiPrincipalId string = empty(apiIdentityId) ? api.identity.principalId : apiPrincipalId
-output appConfigurationEndpoint string = appConfiguration.properties.endpoint
-output appConfigurationId string = appConfiguration.id
+output appConfigurationEndpoint string = configurationEndpoint
+output appConfigurationId string = empty(legacyConfigurationEndpoint) ? appConfiguration.id : resourceId('Microsoft.AppConfiguration/configurationStores', 'afc-appconfig-${environment}')
 output staticWebAppName string = web.name
 output staticWebAppDefaultHostname string = web.properties.defaultHostname
 output cosmosEndpoint string = accounts.outputs.cosmosEndpoint
 output keyVaultUri string = accounts.outputs.keyVaultUri
 
-resource configurationAvailability 'Microsoft.Insights/webtests@2022-06-15' = {
+resource configurationAvailability 'Microsoft.Insights/webtests@2022-06-15' = if (manageLegacyAvailability) {
   name: 'afc-configuration-availability-${environment}'
   location: location
   kind: 'standard'
@@ -261,7 +311,7 @@ resource configurationAvailability 'Microsoft.Insights/webtests@2022-06-15' = {
     SyntheticMonitorId: 'afc-configuration-availability-${environment}'
     Name: 'AFC ${environment} public configuration'
     Kind: 'standard'
-    Enabled: true
+    Enabled: false
     Frequency: 300
     Timeout: 30
     RetryEnabled: true
@@ -289,14 +339,14 @@ resource configurationAvailability 'Microsoft.Insights/webtests@2022-06-15' = {
   }
 }
 
-resource availabilityAlert 'Microsoft.Insights/metricAlerts@2018-03-01' = {
+resource availabilityAlert 'Microsoft.Insights/metricAlerts@2018-03-01' = if (manageLegacyAvailability) {
   name: 'afc-configuration-unavailable-${environment}'
   location: 'global'
   tags: tags
   properties: {
     description: 'Public configuration failed from at least two availability-test locations. Check API readiness, startup and configuration dependencies.'
     severity: 2
-    enabled: true
+    enabled: false
     autoMitigate: true
     scopes: [
       configurationAvailability.id
@@ -310,8 +360,6 @@ resource availabilityAlert 'Microsoft.Insights/metricAlerts@2018-03-01' = {
       componentId: applicationInsights.id
       failedLocationCount: 2
     }
-    actions: empty(alertActionGroupId) ? [] : [
-      { actionGroupId: alertActionGroupId }
-    ]
+    actions: []
   }
 }

@@ -71,7 +71,14 @@ fqdn="$(az containerapp show --subscription "$AZURE_SUBSCRIPTION_ID" --resource-
 if [[ ! "$fqdn" =~ ^[a-z0-9.-]+\.azurecontainerapps\.io$ ]]; then
   echo "The existing API must expose its generated HTTPS hostname." >&2; exit 1
 fi
+legacy_monitor=false
+if [ "$environment" = dev ]; then
+  legacy_monitor="$(bash scripts/legacy-availability.sh dev next-web --subscription "$AZURE_SUBSCRIPTION_ID")"
+else
+  bash scripts/validate-action-group.sh "$AZURE_SUBSCRIPTION_ID" --subscription "$AZURE_SUBSCRIPTION_ID"
+fi
 jq --arg image "$image" --arg registry "$registry" --arg api "https://${fqdn}" --arg alerts "${ALERT_ACTION_GROUP_ID:-}" \
+  --argjson monitor "$legacy_monitor" \
   --argjson indexing "${INDEXING_ENABLED:-false}" \
-  '. + {webImage:{value:$image},acrLoginServer:{value:$registry},apiUrl:{value:$api},alertActionGroupId:{value:$alerts},indexingEnabled:{value:$indexing}}' \
+  '. + {webImage:{value:$image},acrLoginServer:{value:$registry},apiUrl:{value:$api},alertActionGroupId:{value:$alerts},indexingEnabled:{value:$indexing},manageLegacyAvailability:{value:$monitor}}' \
   <<< "$parameters" > "$output"

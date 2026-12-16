@@ -25,7 +25,7 @@ validate_https_url() {
 validate_https_url "Authority" "$authority"
 validate_https_url "Issuer" "$issuer"
 
-store_name="afc-appconfig-${environment}"
+store_name="$(bash "$(dirname "$0")/active-configuration-store.sh" "$environment")"
 for entry in \
   "Authentication:Authority:$authority" \
   "Authentication:Issuer:$issuer" \
